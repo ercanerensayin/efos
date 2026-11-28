@@ -20,6 +20,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -49,7 +50,7 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity {
 
-    static final String APP_VERSION = "2.2";
+    static final String APP_VERSION = "2.3";
 
     private static final int REQ_OPEN_DOCUMENT = 1001;
     private static final int REQ_EXPORT_DOCUMENT = 1002;
@@ -69,7 +70,6 @@ public class MainActivity extends Activity {
     private FrameLayout contentContainer;
     private TextView statusBar;
     private LinearLayout navBar;
-    private final List<Button> navButtons = new ArrayList<Button>();
 
     // Telefondan (SAF) açılan dosyaların asıl adresleri: yerel kopya -> kaynak Uri
     private final Map<String, Uri> externalSources = new HashMap<String, Uri>();
@@ -94,9 +94,6 @@ public class MainActivity extends Activity {
 
     // Sunu durumu
     private EditText slideNameInput;
-    private TextView slidePreviewTitle;
-    private TextView slidePreviewBody;
-    private TextView slidePreviewNum;
     private TextView slideCounterLbl;
     private EditText slideTitleInput;
     private EditText slideBodyInput;
@@ -117,6 +114,52 @@ public class MainActivity extends Activity {
     private TextView zipLogView;
 
     private final View[] tabViews = new View[5];
+
+    // ---- Material 3 tarzı renk paleti (kütüphanesiz) ----
+    private static final class Pal {
+        int bg, surface, container, containerHigh, onSurface, onVariant, outline, outlineVariant;
+        int primary, onPrimary, primaryContainer, onPrimaryContainer, secondaryContainer, onSecondaryContainer;
+        int error;
+    }
+
+    private static Pal palette(boolean dark) {
+        Pal p = new Pal();
+        if (!dark) {
+            p.bg = 0xFFF7F9FC; p.surface = 0xFFFFFFFF; p.container = 0xFFEEF2F7; p.containerHigh = 0xFFE4E9F1;
+            p.onSurface = 0xFF0F172A; p.onVariant = 0xFF475569; p.outline = 0xFF94A3B8; p.outlineVariant = 0xFFD5DCE6;
+            p.primary = 0xFF2563EB; p.onPrimary = 0xFFFFFFFF; p.primaryContainer = 0xFFDBE6FF; p.onPrimaryContainer = 0xFF0B2A6B;
+            p.secondaryContainer = 0xFFD8E2F6; p.onSecondaryContainer = 0xFF13233F; p.error = 0xFFB91C1C;
+        } else {
+            p.bg = 0xFF0B1220; p.surface = 0xFF111A2B; p.container = 0xFF162033; p.containerHigh = 0xFF1E293B;
+            p.onSurface = 0xFFE2E8F0; p.onVariant = 0xFF94A3B8; p.outline = 0xFF64748B; p.outlineVariant = 0xFF2A3850;
+            p.primary = 0xFF8AB4FF; p.onPrimary = 0xFF0A2557; p.primaryContainer = 0xFF1E3A8A; p.onPrimaryContainer = 0xFFDBE6FF;
+            p.secondaryContainer = 0xFF2A3A57; p.onSecondaryContainer = 0xFFDCE4F5; p.error = 0xFFF87171;
+        }
+        return p;
+    }
+
+    private Pal pal = palette(false);
+    private final List<Button> filledBtns = new ArrayList<Button>();
+    private final List<Button> tonalBtns = new ArrayList<Button>();
+    private final List<EditText> fields = new ArrayList<EditText>();
+    private final List<View> cards = new ArrayList<View>();
+    private final List<TextView> bodyTexts = new ArrayList<TextView>();
+    private final List<TextView> mutedTexts = new ArrayList<TextView>();
+    private final List<ImageView> navIcons = new ArrayList<ImageView>();
+    private final List<View> navPills = new ArrayList<View>();
+    private final List<TextView> navLabels = new ArrayList<TextView>();
+    private ImageButton themeIconBtn;
+    private ImageButton openIconBtn;
+    private TextView appTitle;
+    private TextView appSubtitle;
+
+    // ---- Grafik ve slayt görünümleri ----
+    private LinearLayout docChartStrip;
+    private HorizontalScrollView docChartScroll;
+    private LinearLayout sheetChartList;
+    private OfficeEngines.ChartBundle sheetCharts;
+    private ChartViews.SlideView slideView;
+    private File slideImageDir;
 
     // ==================== Arka plan işleri ====================
 
@@ -261,41 +304,78 @@ public class MainActivity extends Activity {
         return gd;
     }
 
+    /** Material 3 düğme: primary=dolgulu, değilse tonlu (hap biçimli). */
     private Button makeBtn(String text, boolean primary, View.OnClickListener listener) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(13f);
-        b.setPadding(dp(10), dp(6), dp(10), dp(6));
-        b.setMinHeight(dp(40));
-        b.setMinimumHeight(dp(40));
-        if (primary) {
-            b.setBackground(cardBg(Color.parseColor("#1D4ED8"), 0, 8));
-            b.setTextColor(Color.WHITE);
-        } else {
-            b.setBackground(cardBg(Color.parseColor("#E2E8F0"), Color.parseColor("#CBD5E1"), 8));
-            b.setTextColor(Color.parseColor("#0F172A"));
-        }
+        b.setTextSize(13.5f);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setMinHeight(dp(44));
+        b.setMinimumHeight(dp(44));
+        b.setStateListAnimator(null);
+        b.setElevation(0f);
+        (primary ? filledBtns : tonalBtns).add(b);
+        styleBtn(b, primary);
         b.setOnClickListener(listener);
         return b;
+    }
+
+    private void styleBtn(Button b, boolean primary) {
+        if (primary) {
+            b.setBackground(cardBg(pal.primary, 0, 22));
+            b.setTextColor(pal.onPrimary);
+        } else {
+            b.setBackground(cardBg(pal.secondaryContainer, 0, 22));
+            b.setTextColor(pal.onSecondaryContainer);
+        }
     }
 
     private EditText makeField(String initial, String hint, boolean multiline) {
         EditText et = new EditText(this);
         et.setText(initial);
         et.setHint(hint);
-        et.setTextSize(14f);
-        et.setPadding(dp(10), dp(8), dp(10), dp(8));
-        et.setBackground(cardBg(Color.WHITE, Color.parseColor("#CBD5E1"), 8));
-        et.setTextColor(Color.parseColor("#0F172A"));
-        et.setHintTextColor(Color.parseColor("#64748B"));
+        et.setTextSize(15f);
+        et.setPadding(dp(14), dp(11), dp(14), dp(11));
+        fields.add(et);
+        styleField(et);
         if (multiline) {
             et.setSingleLine(false);
             et.setGravity(Gravity.TOP | Gravity.START);
+            et.setLineSpacing(dp(2), 1f);
         } else {
             et.setSingleLine(true);
         }
         return et;
+    }
+
+    private void styleField(EditText et) {
+        et.setBackground(cardBg(pal.surface, pal.outlineVariant, 12));
+        et.setTextColor(pal.onSurface);
+        et.setHintTextColor(pal.onVariant);
+    }
+
+    private TextView sectionLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(13f);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tv.setPadding(dp(4), dp(10), dp(4), dp(6));
+        tv.setTextColor(pal.onVariant);
+        mutedTexts.add(tv);
+        return tv;
+    }
+
+    private ImageButton iconBtn(int drawableRes, String desc, View.OnClickListener l) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(drawableRes);
+        b.setContentDescription(desc);
+        b.setBackground(cardBg(0x00000000, 0, 20));
+        b.setPadding(dp(10), dp(10), dp(10), dp(10));
+        b.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        b.setOnClickListener(l);
+        return b;
     }
 
     private LinearLayout.LayoutParams weightLp(float weight, int height) {
@@ -311,70 +391,46 @@ public class MainActivity extends Activity {
     private void buildRootUi() {
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
-        rootLayout.setBackgroundColor(Color.parseColor("#F1F5F9"));
 
-        // Üst başlık çubuğu
+        // Üst uygulama çubuğu (Material 3: yüzey rengi, başlık + simge eylemler)
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setBackgroundColor(Color.parseColor("#1D4ED8"));
-        topBar.setPadding(dp(14), dp(12), dp(10), dp(12));
+        topBar.setPadding(dp(18), dp(10), dp(6), dp(8));
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
-        TextView titleTv = new TextView(this);
-        titleTv.setText("EFOS-Ofis v" + APP_VERSION);
-        titleTv.setTextColor(Color.WHITE);
-        titleTv.setTextSize(18f);
-        titleTv.setTypeface(null, Typeface.BOLD);
-
-        TextView subTv = new TextView(this);
-        subTv.setText("Belge • Tablo • Sunu • PDF • ZIP");
-        subTv.setTextColor(Color.parseColor("#DBEAFE"));
-        subTv.setTextSize(11f);
-        titleBox.addView(titleTv);
-        titleBox.addView(subTv);
+        appTitle = new TextView(this);
+        appTitle.setText("EFOS-Ofis");
+        appTitle.setTextSize(22f);
+        appTitle.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        appSubtitle = new TextView(this);
+        appSubtitle.setText("Belge • Tablo • Sunu • PDF • ZIP  ·  v" + APP_VERSION);
+        appSubtitle.setTextSize(12f);
+        titleBox.addView(appTitle);
+        titleBox.addView(appSubtitle);
         topBar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button openExtBtn = new Button(this);
-        openExtBtn.setText("Dosya Aç");
-        openExtBtn.setAllCaps(false);
-        openExtBtn.setTextColor(Color.WHITE);
-        openExtBtn.setTextSize(12f);
-        openExtBtn.setBackground(cardBg(Color.parseColor("#2563EB"), Color.parseColor("#60A5FA"), 8));
-        openExtBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
-        openExtBtn.setOnClickListener(new View.OnClickListener() {
+        openIconBtn = iconBtn(R.drawable.ic_folder_open, "Telefondan dosya aç", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 launchSystemFilePicker();
             }
         });
-        topBar.addView(openExtBtn);
-
-        final Button themeBtn = new Button(this);
-        themeBtn.setText("Koyu");
-        themeBtn.setAllCaps(false);
-        themeBtn.setTextColor(Color.WHITE);
-        themeBtn.setTextSize(12f);
-        themeBtn.setBackground(cardBg(Color.parseColor("#1E40AF"), Color.parseColor("#60A5FA"), 8));
-        themeBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
-        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tLp.leftMargin = dp(6);
-        themeBtn.setOnClickListener(new View.OnClickListener() {
+        topBar.addView(openIconBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        themeIconBtn = iconBtn(R.drawable.ic_moon, "Koyu / açık tema", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 darkMode = !darkMode;
-                themeBtn.setText(darkMode ? "Açık" : "Koyu");
                 applyThemeColors();
             }
         });
-        topBar.addView(themeBtn, tLp);
+        topBar.addView(themeIconBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
         rootLayout.addView(topBar);
 
         // İçerik alanı
         contentContainer = new FrameLayout(this);
-        contentContainer.setPadding(dp(10), dp(10), dp(10), dp(6));
+        contentContainer.setPadding(dp(14), dp(4), dp(14), dp(6));
         tabViews[0] = buildDocTab();
         tabViews[1] = buildSheetTab();
         tabViews[2] = buildSlideTab();
@@ -388,48 +444,80 @@ public class MainActivity extends Activity {
         rootLayout.addView(contentContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Durum çubuğu
+        // Durum satırı
         statusBar = new TextView(this);
         statusBar.setText("EFOS-Ofis hazır • Belgeler: " + workDir.getName());
-        statusBar.setTextSize(11f);
+        statusBar.setTextSize(12f);
         statusBar.setSingleLine(true);
         statusBar.setEllipsize(TextUtils.TruncateAt.END);
-        statusBar.setPadding(dp(12), dp(6), dp(12), dp(6));
-        statusBar.setBackgroundColor(Color.parseColor("#E2E8F0"));
-        statusBar.setTextColor(Color.parseColor("#1E293B"));
+        statusBar.setPadding(dp(18), dp(6), dp(18), dp(6));
         rootLayout.addView(statusBar);
 
-        // Alt 5 sekme gezinme çubuğu
+        // Material 3 gezinme çubuğu: simge hap göstergesi + etiket
         navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.HORIZONTAL);
-        navBar.setBackgroundColor(Color.WHITE);
-        navBar.setPadding(dp(4), dp(6), dp(4), dp(8));
+        navBar.setPadding(dp(4), dp(10), dp(4), dp(12));
         String[] labels = new String[]{"Belge", "Tablo", "Sunu", "PDF", "ZIP"};
+        int[] icons = new int[]{R.drawable.ic_file_text, R.drawable.ic_sheet, R.drawable.ic_presentation,
+                R.drawable.ic_book_open, R.drawable.ic_file_archive};
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
-            Button nb = new Button(this);
-            nb.setText(labels[i]);
-            nb.setAllCaps(false);
-            nb.setTextSize(12f);
-            nb.setPadding(dp(2), dp(6), dp(2), dp(6));
-            nb.setOnClickListener(new View.OnClickListener() {
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setClickable(true);
+            item.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     selectTab(idx);
                 }
             });
-            navButtons.add(nb);
-            navBar.addView(nb, weightLp(1f, dp(42)));
+            FrameLayout pill = new FrameLayout(this);
+            ImageView ic = new ImageView(this);
+            ic.setImageResource(icons[i]);
+            FrameLayout.LayoutParams icLp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER);
+            pill.addView(ic, icLp);
+            item.addView(pill, new LinearLayout.LayoutParams(dp(60), dp(32)));
+            TextView lbl = new TextView(this);
+            lbl.setText(labels[i]);
+            lbl.setTextSize(12f);
+            lbl.setGravity(Gravity.CENTER);
+            lbl.setPadding(0, dp(4), 0, 0);
+            item.addView(lbl);
+            navIcons.add(ic);
+            navPills.add(pill);
+            navLabels.add(lbl);
+            navBar.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         rootLayout.addView(navBar);
+        applyThemeColors();
     }
 
     private void applyThemeColors() {
-        rootLayout.setBackgroundColor(darkMode ? Color.parseColor("#0F172A") : Color.parseColor("#F1F5F9"));
-        topBar.setBackgroundColor(darkMode ? Color.parseColor("#1E293B") : Color.parseColor("#1D4ED8"));
-        statusBar.setBackgroundColor(darkMode ? Color.parseColor("#1E293B") : Color.parseColor("#E2E8F0"));
-        statusBar.setTextColor(darkMode ? Color.parseColor("#E2E8F0") : Color.parseColor("#1E293B"));
-        navBar.setBackgroundColor(darkMode ? Color.parseColor("#1E293B") : Color.WHITE);
+        pal = palette(darkMode);
+        rootLayout.setBackgroundColor(pal.bg);
+        topBar.setBackgroundColor(pal.bg);
+        appTitle.setTextColor(pal.onSurface);
+        appSubtitle.setTextColor(pal.onVariant);
+        themeIconBtn.setImageResource(darkMode ? R.drawable.ic_sun : R.drawable.ic_moon);
+        themeIconBtn.setColorFilter(pal.onVariant);
+        openIconBtn.setColorFilter(pal.onVariant);
+        statusBar.setBackgroundColor(pal.bg);
+        statusBar.setTextColor(pal.onVariant);
+        navBar.setBackgroundColor(pal.container);
+        for (Button b : filledBtns) styleBtn(b, true);
+        for (Button b : tonalBtns) styleBtn(b, false);
+        for (EditText et : fields) styleField(et);
+        for (View v : cards) v.setBackground(cardBg(pal.surface, pal.outlineVariant, 16));
+        for (TextView t : bodyTexts) t.setTextColor(pal.onSurface);
+        for (TextView t : mutedTexts) t.setTextColor(pal.onVariant);
+        if (sheetFormulaBanner != null) {
+            sheetFormulaBanner.setBackground(cardBg(pal.primaryContainer, 0, 12));
+            sheetFormulaBanner.setTextColor(pal.onPrimaryContainer);
+        }
+        if (sheetInputs != null && sheetGrid != null) rebuildSheetGridColors();
+        refreshChartViews();
+        if (slideView != null && !slides.isEmpty()) slideView.setSlide(slides.get(slideIndex), slideIndex + 1, darkMode);
         selectTab(activeTab);
     }
 
@@ -437,16 +525,11 @@ public class MainActivity extends Activity {
         activeTab = index;
         for (int i = 0; i < tabViews.length; i++) {
             tabViews[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
-            Button nb = navButtons.get(i);
-            if (i == index) {
-                nb.setBackground(cardBg(Color.parseColor("#1D4ED8"), 0, 8));
-                nb.setTextColor(Color.WHITE);
-                nb.setTypeface(null, Typeface.BOLD);
-            } else {
-                nb.setBackground(cardBg(darkMode ? Color.parseColor("#334155") : Color.parseColor("#F1F5F9"), 0, 8));
-                nb.setTextColor(darkMode ? Color.parseColor("#CBD5E1") : Color.parseColor("#334155"));
-                nb.setTypeface(null, Typeface.NORMAL);
-            }
+            boolean on = i == index;
+            navPills.get(i).setBackground(cardBg(on ? pal.secondaryContainer : 0x00000000, 0, 16));
+            navIcons.get(i).setColorFilter(on ? pal.onSecondaryContainer : pal.onVariant);
+            navLabels.get(i).setTextColor(on ? pal.onSurface : pal.onVariant);
+            navLabels.get(i).setTypeface(Typeface.create("sans-serif-medium", on ? Typeface.BOLD : Typeface.NORMAL));
         }
     }
 
@@ -542,7 +625,131 @@ public class MainActivity extends Activity {
         );
         col.addView(docEditor, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Belgedeki grafikler (salt okunur; kayıtta dosyada aynen korunur)
+        docChartScroll = new HorizontalScrollView(this);
+        docChartScroll.setHorizontalScrollBarEnabled(false);
+        docChartStrip = new LinearLayout(this);
+        docChartStrip.setOrientation(LinearLayout.HORIZONTAL);
+        docChartStrip.setPadding(0, dp(8), 0, dp(2));
+        docChartScroll.addView(docChartStrip);
+        docChartScroll.setVisibility(View.GONE);
+        col.addView(docChartScroll);
         return col;
+    }
+
+    // ==================== Grafik kartları ====================
+
+    private View chartCard(ChartEngine.Model m, int widthPx) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(8), dp(8), dp(8), dp(6));
+        card.setBackground(cardBg(pal.surface, pal.outlineVariant, 16));
+        ChartViews.ChartView cv = new ChartViews.ChartView(this);
+        cv.setModel(m, darkMode);
+        card.addView(cv, new LinearLayout.LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView cap = new TextView(this);
+        cap.setText((m.title.isEmpty() ? "Grafik" : m.title) + " · " + m.typeLabel());
+        cap.setTextSize(11.5f);
+        cap.setSingleLine(true);
+        cap.setEllipsize(TextUtils.TruncateAt.END);
+        cap.setPadding(dp(4), dp(4), dp(4), 0);
+        cap.setTextColor(pal.onVariant);
+        card.addView(cap, new LinearLayout.LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return card;
+    }
+
+    private OfficeEngines.ChartBundle docCharts;
+
+    private void showDocCharts(OfficeEngines.ChartBundle bundle) {
+        docCharts = bundle;
+        docChartStrip.removeAllViews();
+        if (bundle == null || bundle.xmls.isEmpty()) {
+            docChartScroll.setVisibility(View.GONE);
+            return;
+        }
+        int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.78f);
+        for (byte[] xml : bundle.xmls) {
+            View card = chartCard(ChartEngine.parse(xml, bundle.accents, null), w);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(10);
+            docChartStrip.addView(card, lp);
+        }
+        docChartScroll.setVisibility(View.VISIBLE);
+    }
+
+    /** Tablodaki (formüller hesaplanmış) değerlerle grafik çözümleyicisi. */
+    private ChartEngine.Resolver sheetResolver() {
+        final Map<String, String> snapshot = new HashMap<String, String>(sheetRawCells);
+        final FormulaEngine engine = new FormulaEngine(new FormulaEngine.CellProvider() {
+            @Override
+            public String getRawCell(int row, int col) {
+                String v = snapshot.get(FormulaEngine.cellKey(row, col));
+                return v != null ? v : "";
+            }
+        });
+        final String sheetName = sheetCharts == null ? "" : sheetCharts.sheetName;
+        return new ChartEngine.Resolver() {
+            @Override
+            public List<String> resolve(String ref) {
+                Object[] p = ChartEngine.parseRef(ref);
+                if (p == null || !((String) p[0]).equalsIgnoreCase(sheetName)) return null;
+                int r1 = (Integer) p[1], c1 = (Integer) p[2], r2 = (Integer) p[3], c2 = (Integer) p[4];
+                if ((long) (r2 - r1 + 1) * (c2 - c1 + 1) > 5000) return null;
+                List<String> out = new ArrayList<String>();
+                for (int r = r1; r <= r2; r++) {
+                    for (int c = c1; c <= c2; c++) {
+                        String raw = snapshot.get(FormulaEngine.cellKey(r, c));
+                        if (raw == null || raw.isEmpty()) {
+                            out.add(null);
+                        } else if (raw.startsWith("=")) {
+                            Object v = engine.evaluateCell(r, c);
+                            out.add(v instanceof Number ? String.valueOf(((Number) v).doubleValue())
+                                    : FormulaEngine.formatDisplayValue(v));
+                        } else {
+                            Object lit = FormulaEngine.literalValue(raw);
+                            out.add(lit instanceof Number ? String.valueOf(((Number) lit).doubleValue())
+                                    : (raw.startsWith("'") ? raw.substring(1) : raw));
+                        }
+                    }
+                }
+                return out;
+            }
+
+            @Override
+            public boolean prefer() {
+                return true;
+            }
+        };
+    }
+
+    private void showSheetCharts() {
+        if (sheetChartList == null) return;
+        sheetChartList.removeAllViews();
+        if (sheetCharts == null || sheetCharts.xmls.isEmpty()) {
+            sheetChartList.setVisibility(View.GONE);
+            return;
+        }
+        sheetChartList.setVisibility(View.VISIBLE);
+        TextView head = sectionLabel("Bu sayfadaki grafikler (" + sheetCharts.xmls.size()
+                + ") — dosyada korunur, Hesapla ile güncellenir");
+        mutedTexts.remove(head);
+        sheetChartList.addView(head);
+        ChartEngine.Resolver res = sheetResolver();
+        int w = getResources().getDisplayMetrics().widthPixels - dp(48);
+        for (byte[] xml : sheetCharts.xmls) {
+            View card = chartCard(ChartEngine.parse(xml, sheetCharts.accents, res), w);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(10);
+            sheetChartList.addView(card, lp);
+        }
+    }
+
+    private void refreshChartViews() {
+        if (docChartStrip != null && docCharts != null) showDocCharts(docCharts);
+        if (sheetChartList != null && sheetCharts != null) showSheetCharts();
     }
 
     private void openDocFromWorkDir() {
@@ -554,14 +761,20 @@ public class MainActivity extends Activity {
         runIo("Açılıyor: " + f.getName() + "…", new Job() {
             @Override
             public Object run() throws Exception {
-                return lower(f.getName()).endsWith(".docx") ? OfficeEngines.readDocx(f) : OfficeEngines.readUtf8(f);
+                boolean docx = lower(f.getName()).endsWith(".docx");
+                String text = docx ? OfficeEngines.readDocx(f) : OfficeEngines.readUtf8(f);
+                return new Object[]{text, docx ? OfficeEngines.docxCharts(f) : null};
             }
         }, new Done() {
             @Override
             public void ok(Object result) {
-                docEditor.setText((String) result);
+                Object[] r = (Object[]) result;
+                docEditor.setText((String) r[0]);
                 docSource = lower(f.getName()).endsWith(".docx") ? f : null;
-                setStatus("Belge açıldı: " + f.getName());
+                OfficeEngines.ChartBundle b = (OfficeEngines.ChartBundle) r[1];
+                showDocCharts(b);
+                int n = b == null ? 0 : b.xmls.size();
+                setStatus("Belge açıldı: " + f.getName() + (n > 0 ? " • " + n + " grafik (kaydederken korunur)" : ""));
             }
         });
     }
@@ -656,19 +869,27 @@ public class MainActivity extends Activity {
                 + "Başında sıfır olan numaralar (00123) metin olarak korunur.");
         sheetFormulaBanner.setTextSize(12f);
         sheetFormulaBanner.setPadding(dp(10), dp(8), dp(10), dp(8));
-        sheetFormulaBanner.setBackground(cardBg(Color.parseColor("#DBEAFE"), Color.parseColor("#93C5FD"), 8));
-        sheetFormulaBanner.setTextColor(Color.parseColor("#1E3A8A"));
+        sheetFormulaBanner.setBackground(cardBg(pal.primaryContainer, 0, 12));
+        sheetFormulaBanner.setTextColor(pal.onPrimaryContainer);
         LinearLayout.LayoutParams banLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         banLp.bottomMargin = dp(6);
         col.addView(sheetFormulaBanner, banLp);
 
         ScrollView vScroll = new ScrollView(this);
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
         HorizontalScrollView hScroll = new HorizontalScrollView(this);
         sheetGrid = new LinearLayout(this);
         sheetGrid.setOrientation(LinearLayout.VERTICAL);
         hScroll.addView(sheetGrid);
-        vScroll.addView(hScroll);
+        inner.addView(hScroll);
+        sheetChartList = new LinearLayout(this);
+        sheetChartList.setOrientation(LinearLayout.VERTICAL);
+        sheetChartList.setPadding(0, dp(8), 0, dp(8));
+        sheetChartList.setVisibility(View.GONE);
+        inner.addView(sheetChartList);
+        vScroll.addView(inner);
         col.addView(vScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         rebuildSheetGrid();
         return col;
@@ -704,8 +925,8 @@ public class MainActivity extends Activity {
                 cell.setSingleLine(true);
                 cell.setTextSize(13f);
                 cell.setPadding(dp(6), dp(4), dp(6), dp(4));
-                cell.setBackground(cardBg(Color.WHITE, Color.parseColor("#CBD5E1"), 0));
-                cell.setTextColor(Color.parseColor("#0F172A"));
+                cell.setBackground(cardBg(pal.surface, pal.outlineVariant, 0));
+                cell.setTextColor(pal.onSurface);
                 if (r == 0) cell.setTypeface(null, Typeface.BOLD);
                 sheetInputs[r][c] = cell;
                 row.addView(cell, new LinearLayout.LayoutParams(dp(100), dp(38)));
@@ -721,10 +942,16 @@ public class MainActivity extends Activity {
         tv.setGravity(Gravity.CENTER);
         tv.setTextSize(12f);
         tv.setTypeface(null, Typeface.BOLD);
-        tv.setTextColor(Color.parseColor("#334155"));
-        tv.setBackground(cardBg(Color.parseColor("#E2E8F0"), Color.parseColor("#CBD5E1"), 0));
+        tv.setTextColor(pal.onVariant);
+        tv.setBackground(cardBg(pal.container, pal.outlineVariant, 0));
         tv.setLayoutParams(new LinearLayout.LayoutParams(widthPx, dp(34)));
         return tv;
+    }
+
+    /** Tema değişince ızgarayı yeni renklerle yeniden kurar (değerler bellekte). */
+    private void rebuildSheetGridColors() {
+        pullSheetInputsToStore();
+        rebuildSheetGrid();
     }
 
     /** Ekrandaki hücreleri belleğe alır. Izgaranın dışında kalan hücrelere dokunmaz. */
@@ -767,12 +994,12 @@ public class MainActivity extends Activity {
                     String val = FormulaEngine.formatDisplayValue(engine.evaluateCell(r, c));
                     et.setText(val);
                     boolean err = FormulaEngine.ERROR_CODES.contains(val);
-                    et.setTextColor(Color.parseColor(err ? "#B91C1C" : "#1D4ED8"));
+                    et.setTextColor(err ? pal.error : pal.primary);
                     formulas++;
                     if (err) errors++;
                 } else {
                     et.setText(sheetShowEvaluated && raw.startsWith("'") ? raw.substring(1) : raw);
-                    et.setTextColor(Color.parseColor("#0F172A"));
+                    et.setTextColor(pal.onSurface);
                 }
                 et.setEnabled(!sheetShowEvaluated);
             }
@@ -791,6 +1018,7 @@ public class MainActivity extends Activity {
             pullSheetInputsToStore();
             sheetShowEvaluated = true;
             refreshSheetGridUi();
+            showSheetCharts();
             setStatus("Formüller hesaplandı.");
         } else {
             sheetShowEvaluated = false;
@@ -811,7 +1039,7 @@ public class MainActivity extends Activity {
             public Object run() throws Exception {
                 Map<String, String> loaded = isCsv ? OfficeEngines.readCsv(f) : OfficeEngines.readXlsx(f);
                 int sheets = isCsv ? 1 : OfficeEngines.xlsxSheetCount(f);
-                return new Object[]{loaded, sheets};
+                return new Object[]{loaded, sheets, isCsv ? null : OfficeEngines.xlsxCharts(f)};
             }
         }, new Done() {
             @Override
@@ -824,9 +1052,14 @@ public class MainActivity extends Activity {
                 sheetRawCells.putAll(loaded);
                 sheetShowEvaluated = false;
                 sheetSource = isCsv ? null : f;
+                sheetCharts = (OfficeEngines.ChartBundle) r[2];
                 rebuildSheetGrid();
+                showSheetCharts();
                 StringBuilder note = new StringBuilder("Tablo açıldı: " + f.getName());
                 if (sheets > 1) note.append(" • yalnızca ilk sayfa düzenlenir, diğer ").append(sheets - 1).append(" sayfa korunur");
+                if (sheetCharts != null && !sheetCharts.xmls.isEmpty()) {
+                    note.append(" • ").append(sheetCharts.xmls.size()).append(" grafik");
+                }
                 int maxR = 0;
                 int maxC = 0;
                 for (String k : loaded.keySet()) {
@@ -867,6 +1100,7 @@ public class MainActivity extends Activity {
             @Override
             public void ok(Object result) {
                 if (lower(f.getName()).endsWith(".xlsx")) sheetSource = f;
+                showSheetCharts();
                 setStatus("Tablo kaydedildi: " + f.getName() + result);
             }
         });
@@ -910,42 +1144,18 @@ public class MainActivity extends Activity {
         col.addView(actions);
         col.addView(exportRow(slideNameInput, "sunu.pptx"));
 
-        // 16:9 Canlı Slayt Kartı
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(cardBg(Color.parseColor("#0F172A"), Color.parseColor("#334155"), 10));
-        card.setPadding(dp(14), dp(12), dp(14), dp(12));
-        card.setMinimumHeight(dp(185));
-
-        View accent = new View(this);
-        accent.setBackgroundColor(Color.parseColor("#38BDF8"));
-        card.addView(accent, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)));
-
-        slidePreviewTitle = new TextView(this);
-        slidePreviewTitle.setTextColor(Color.parseColor("#38BDF8"));
-        slidePreviewTitle.setTextSize(17f);
-        slidePreviewTitle.setTypeface(null, Typeface.BOLD);
-        slidePreviewTitle.setPadding(0, dp(10), 0, dp(6));
-        card.addView(slidePreviewTitle);
-
-        slidePreviewBody = new TextView(this);
-        slidePreviewBody.setTextColor(Color.parseColor("#F8FAFC"));
-        slidePreviewBody.setTextSize(13f);
-        card.addView(slidePreviewBody, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        slidePreviewNum = new TextView(this);
-        slidePreviewNum.setTextColor(Color.parseColor("#94A3B8"));
-        slidePreviewNum.setTextSize(11f);
-        slidePreviewNum.setGravity(Gravity.END);
-        card.addView(slidePreviewNum);
-        col.addView(card);
+        // Slayt önizlemesi: dosyadaki şekiller (grafik, resim, tablo, metin kutusu) kendi yerinde
+        slideImageDir = new File(getCacheDir(), "slayt");
+        slideView = new ChartViews.SlideView(this);
+        slideView.setElevation(dp(2));
+        col.addView(slideView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setGravity(Gravity.CENTER_VERTICAL);
         nav.setPadding(0, dp(8), 0, dp(8));
-        nav.addView(makeBtn("◀ Önceki", false, new View.OnClickListener() {
+        nav.addView(makeBtn("‹ Önceki", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 moveSlide(-1);
@@ -954,10 +1164,11 @@ public class MainActivity extends Activity {
 
         slideCounterLbl = new TextView(this);
         slideCounterLbl.setGravity(Gravity.CENTER);
-        slideCounterLbl.setTypeface(null, Typeface.BOLD);
+        slideCounterLbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        bodyTexts.add(slideCounterLbl);
         nav.addView(slideCounterLbl, weightLp(1f, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        nav.addView(makeBtn("Sonraki ▶", false, new View.OnClickListener() {
+        nav.addView(makeBtn("Sonraki ›", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 moveSlide(1);
@@ -1005,11 +1216,9 @@ public class MainActivity extends Activity {
         OfficeEngines.SlideItem s = slides.get(slideIndex);
         slideTitleInput.setText(s.title);
         slideBodyInput.setText(s.body);
-        slidePreviewTitle.setText(s.title.isEmpty() ? "(Başlıksız Slayt)" : s.title);
-        slidePreviewBody.setText(s.body);
+        slideView.setSlide(s, slideIndex + 1, darkMode);
         String counter = "Slayt " + (slideIndex + 1) + " / " + slides.size();
         slideCounterLbl.setText(counter);
-        slidePreviewNum.setText((slideIndex + 1) + " / " + slides.size());
     }
 
     private void moveSlide(int delta) {
@@ -1061,7 +1270,7 @@ public class MainActivity extends Activity {
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setGravity(Gravity.CENTER_VERTICAL);
         nav.setPadding(0, dp(6), 0, dp(6));
-        nav.addView(makeBtn("◀ Önceki", false, new View.OnClickListener() {
+        nav.addView(makeBtn("‹ Önceki", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (pdfPageIndex > 0) openPdfPage(pdfPageIndex - 1);
@@ -1074,7 +1283,7 @@ public class MainActivity extends Activity {
         pdfPageLbl.setTypeface(null, Typeface.BOLD);
         nav.addView(pdfPageLbl, weightLp(1f, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        nav.addView(makeBtn("Sonraki ▶", false, new View.OnClickListener() {
+        nav.addView(makeBtn("Sonraki ›", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (pdfPageIndex + 1 < pdfTotalPages) openPdfPage(pdfPageIndex + 1);
@@ -1085,7 +1294,7 @@ public class MainActivity extends Activity {
         pdfImageView = new ImageView(this);
         pdfImageView.setAdjustViewBounds(true);
         pdfImageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        pdfImageView.setBackground(cardBg(Color.WHITE, Color.parseColor("#CBD5E1"), 8));
+        pdfImageView.setBackground(cardBg(Color.WHITE, pal.outlineVariant, 12));
         pdfImageView.setMinimumHeight(dp(260));
         col.addView(pdfImageView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1142,11 +1351,13 @@ public class MainActivity extends Activity {
         col.addView(listDirBtn, dLp);
 
         ScrollView logScroll = new ScrollView(this);
-        logScroll.setBackground(cardBg(Color.WHITE, Color.parseColor("#CBD5E1"), 8));
+        logScroll.setBackground(cardBg(pal.surface, pal.outlineVariant, 12));
+        cards.add(logScroll);
         zipLogView = new TextView(this);
         zipLogView.setText("ZIP ayıklamak, listelemek veya çalışma belgelerinizi paketlemek için butonları kullanın.");
         zipLogView.setTextSize(13f);
-        zipLogView.setTextColor(Color.parseColor("#0F172A"));
+        zipLogView.setTextColor(pal.onSurface);
+        bodyTexts.add(zipLogView);
         zipLogView.setPadding(dp(12), dp(10), dp(12), dp(10));
         logScroll.addView(zipLogView);
         col.addView(logScroll, new LinearLayout.LayoutParams(
@@ -1163,7 +1374,11 @@ public class MainActivity extends Activity {
         runIo("Sunu açılıyor…", new Job() {
             @Override
             public Object run() throws Exception {
-                return OfficeEngines.readPptx(f);
+                // Görünüm için resimler önbelleğe çıkarılır (eski oturumunkiler silinir)
+                File[] old = slideImageDir.listFiles();
+                if (old != null) for (File o : old) o.delete();
+                slideImageDir.mkdirs();
+                return OfficeEngines.readPptx(f, slideImageDir);
             }
         }, new Done() {
             @Override
@@ -1174,7 +1389,12 @@ public class MainActivity extends Activity {
                 slideIndex = 0;
                 slideSource = f;
                 loadCurrentSlide();
-                setStatus("Sunu açıldı (" + slides.size() + " slayt): " + f.getName());
+                int charts = 0;
+                for (OfficeEngines.SlideItem it : slides) {
+                    for (OfficeEngines.SlideShape sh : it.shapes) if ("chart".equals(sh.kind)) charts++;
+                }
+                setStatus("Sunu açıldı (" + slides.size() + " slayt" + (charts > 0 ? ", " + charts + " grafik" : "")
+                        + "): " + f.getName());
             }
         });
     }

@@ -649,10 +649,17 @@ def patch_save(sheets: Sequence, source_path: str, target_path: str) -> None:
                         out.writestr(info, zf.read(info.filename))
                 if "xl/styles.xml" in replaced and "xl/styles.xml" not in zf.namelist():
                     out.writestr("xl/styles.xml", replaced["xl/styles.xml"])
-            os.replace(tmp, target_path)
-        finally:
+        except BaseException:
             if os.path.exists(tmp):
                 os.remove(tmp)
+            raise
+    # Kaynak ZIP kapatıldıktan sonra değiştir: Windows açık dosyanın üzerine yazmaya izin vermez
+    # (kullanıcı dosyayı kendi üzerine kaydettiğinde kaynak ve hedef aynı dosyadır).
+    try:
+        os.replace(tmp, target_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 __all__ = ["can_patch", "patch_save"]

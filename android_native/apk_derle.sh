@@ -31,6 +31,7 @@ echo "[1/6] Cekirdek motor birim testleri calistiriliyor..."
 javac -encoding UTF-8 -nowarn -d "$BUILD/test_obj" \
   "$ROOT/src/org/efosofis/mobile/FormulaEngine.java" \
   "$ROOT/src/org/efosofis/mobile/OfficeEngines.java" \
+  "$ROOT/src/org/efosofis/mobile/ChartEngine.java" \
   "$ROOT/test/org/efosofis/mobile/SelfTest.java"
 java -cp "$BUILD/test_obj" org.efosofis.mobile.SelfTest
 

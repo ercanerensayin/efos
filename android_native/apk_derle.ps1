@@ -62,6 +62,7 @@ Write-Host "[1/6] Cekirdek motor birim testleri calistiriliyor..."
 & javac -J-Xmx256m -encoding UTF-8 -nowarn -d $TestObjDir `
     (Join-Path $Root "src\org\efosofis\mobile\FormulaEngine.java") `
     (Join-Path $Root "src\org\efosofis\mobile\OfficeEngines.java") `
+    (Join-Path $Root "src\org\efosofis\mobile\ChartEngine.java") `
     (Join-Path $Root "test\org\efosofis\mobile\SelfTest.java")
 if ($LASTEXITCODE -ne 0) { throw "Test derleme hatasi" }
 

@@ -222,6 +222,21 @@ class TestXlsxPatchSave(unittest.TestCase):
         self.assertEqual(ws["E3"].value, "=B3*2")
         self.assertEqual(ws["E4"].value, "=B4*2")
 
+    def test_save_over_source_in_place(self):
+        # Kullanıcının en sık yaptığı: açtığı dosyayı kendi üzerine kaydetmek
+        # (Windows'ta kaynak ZIP açık kalırsa yer değiştirme "Erişim engellendi" verir).
+        import openpyxl
+
+        from core.xlsx_engine import load_xlsx, save_xlsx
+
+        sheets = load_xlsx(self.src)
+        sheets[0].cells[(1, 1)].raw = "321"
+        save_xlsx(sheets, self.src, source_path=self.src)
+        self.assertEqual(openpyxl.load_workbook(self.src).worksheets[0]["B2"].value, 321)
+        with zipfile.ZipFile(self.src) as zf:
+            self.assertIn("xl/charts/chart1.xml", zf.namelist())
+        self.assertFalse(os.path.exists(self.src + ".efos-tmp"))
+
     def test_structure_change_falls_back(self):
         from core.xlsx_engine import SheetData, load_xlsx, lossy_parts
 

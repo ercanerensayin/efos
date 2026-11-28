@@ -49,12 +49,50 @@ public final class OfficeEngines {
         public String title;
         public String body;
         public String notes;
+        // Görünüm (salt okunur): dosyadaki şekiller ve slayt ölçüleri; kayda etkisi yok
+        public final List<SlideShape> shapes = new ArrayList<SlideShape>();
+        public double aspect = 16.0 / 9.0;
+        public double slideHpt = 540.0;
+        public int bgColor = 0xFFFFFFFF;
+        public String origTitle;
+        public String origBody;
 
         public SlideItem(String title, String body, String notes) {
             this.title = title != null ? title : "";
             this.body = body != null ? body : "";
             this.notes = notes != null ? notes : "";
         }
+
+        public boolean edited() {
+            return origTitle == null || !title.equals(origTitle) || !body.equals(origBody);
+        }
+    }
+
+    public static final class SlidePara {
+        public String text = "";
+        public double sizePt = 18;
+        public boolean bold;
+        public boolean italic;
+        public int color; // 0: tema metin rengi
+        public String align = "l";
+        public int level;
+        public boolean bullet;
+    }
+
+    /** Slayttaki bir şeklin çizim bilgisi (konumlar slayta oranlı 0..1). */
+    public static final class SlideShape {
+        public String kind = "text"; // text, picture, chart, table, shape
+        public double x, y, w, h;
+        public final List<SlidePara> paras = new ArrayList<SlidePara>();
+        public int fill; // 0: yok
+        public int line;
+        public String geom = "rect";
+        public String anchor = "t";
+        public String role = ""; // title, body0, bodyN
+        public String imagePath = "";
+        public ChartEngine.Model chart;
+        public final List<List<String>> table = new ArrayList<List<String>>();
+        public double rotation;
     }
 
     public static final class ZipEntryInfo {
@@ -127,6 +165,17 @@ public final class OfficeEngines {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         t.transform(new DOMSource(doc), new StreamResult(out));
         return out.toByteArray();
+    }
+
+    static byte[] readEntry(ZipFile zf, String name) throws IOException {
+        return zipBytes(zf, name);
+    }
+
+    /** Bir parçanın ilişkileri: rId -> {hedef yol, tür}. */
+    static Map<String, String[]> relsOf(ZipFile zf, String partPath) throws Exception {
+        int slash = partPath.lastIndexOf('/');
+        String dir = slash >= 0 ? partPath.substring(0, slash + 1) : "";
+        return readRels(zf, dir + "_rels/" + partPath.substring(slash + 1) + ".rels", dir);
     }
 
     private static byte[] zipBytes(ZipFile zf, String name) throws IOException {
@@ -1268,15 +1317,391 @@ public final class OfficeEngines {
     }
 
     public static List<SlideItem> readPptx(File file) throws Exception {
+        return readPptx(file, null);
+    }
+
+    /**
+     * Slaytları okur. imageDir verilirse dosyadaki görünümü çizmek için şekiller,
+     * resimler (imageDir'e çıkarılır), tablolar ve grafikler de okunur.
+     */
+    public static List<SlideItem> readPptx(File file, File imageDir) throws Exception {
         List<SlideItem> slides = new ArrayList<SlideItem>();
         try (ZipFile zf = new ZipFile(file)) {
             List<String> paths = pptxSlidePaths(zf);
+            long[] size = {12192000L, 6858000L};
+            byte[] pres = zipBytes(zf, "ppt/presentation.xml");
+            if (pres != null) size = slideSize(parseXml(pres));
+            String[] accents = ChartEngine.themeAccents(zf);
+            int[] counter = {0};
             for (int s = 0; s < paths.size(); s++) {
-                slides.add(slideItemFrom(parseXml(zipBytes(zf, paths.get(s))), s));
+                Document slide = parseXml(zipBytes(zf, paths.get(s)));
+                SlideItem item = slideItemFrom(slide, s);
+                if (imageDir != null) {
+                    try {
+                        item.origTitle = item.title;
+                        item.origBody = item.body;
+                        item.aspect = (double) size[0] / size[1];
+                        item.slideHpt = size[1] / 12700.0;
+                        readSlideShapes(zf, paths.get(s), slide, item, size, accents, imageDir, counter);
+                    } catch (Exception ex) {
+                        item.shapes.clear();
+                    }
+                }
+                slides.add(item);
             }
         }
         if (slides.isEmpty()) slides.add(new SlideItem("EFOS-Ofis Sunu", "", ""));
         return slides;
+    }
+
+    // ==================== Grafikler (salt okunur görünüm) ====================
+
+    /** Bir dosyadaki grafiklerin ham XML'leri ve tema renkleri. */
+    public static final class ChartBundle {
+        public String[] accents = ChartEngine.DEFAULT_ACCENTS;
+        public String sheetName = "";
+        public final List<byte[]> xmls = new ArrayList<byte[]>();
+    }
+
+    /** Word belgesindeki grafikler (belge sırasıyla). */
+    public static ChartBundle docxCharts(File file) {
+        ChartBundle b = new ChartBundle();
+        try (ZipFile zf = new ZipFile(file)) {
+            b.accents = ChartEngine.themeAccents(zf);
+            for (String path : ChartEngine.chartPathsOf(zf, "word/document.xml")) {
+                byte[] x = zipBytes(zf, path);
+                if (x != null) b.xmls.add(x);
+            }
+        } catch (Exception ignored) {}
+        return b;
+    }
+
+    /** Excel'in ilk (Android'de düzenlenen) sayfasındaki grafikler. */
+    public static ChartBundle xlsxCharts(File file) {
+        ChartBundle b = new ChartBundle();
+        try (ZipFile zf = new ZipFile(file)) {
+            b.accents = ChartEngine.themeAccents(zf);
+            XlsxBook book = loadBook(zf);
+            b.sheetName = book.sheetName == null ? "" : book.sheetName;
+            for (String[] rel : relsOf(zf, book.sheetPath).values()) {
+                if (!rel[1].endsWith("/drawing")) continue;
+                for (String path : ChartEngine.chartPathsOf(zf, rel[0])) {
+                    byte[] x = zipBytes(zf, path);
+                    if (x != null) b.xmls.add(x);
+                }
+            }
+        } catch (Exception ignored) {}
+        return b;
+    }
+
+    // ==================== Sunu görünümü için şekil okuma ====================
+
+    private static final class ShapeCtx {
+        ZipFile zf;
+        String partPath;
+        Map<String, String[]> rels;
+        String[] accents;
+        File imageDir;
+        int[] counter;
+        double sw, sh;
+        Map<Element, String> roles;
+        Document layout;
+        Document master;
+    }
+
+    private static void readSlideShapes(ZipFile zf, String slidePath, Document slide, SlideItem item, long[] size,
+                                        String[] accents, File imageDir, int[] counter) throws Exception {
+        ShapeCtx ctx = new ShapeCtx();
+        ctx.zf = zf;
+        ctx.partPath = slidePath;
+        ctx.rels = relsOf(zf, slidePath);
+        ctx.accents = accents;
+        ctx.imageDir = imageDir;
+        ctx.counter = counter;
+        ctx.sw = size[0];
+        ctx.sh = size[1];
+        ctx.roles = new HashMap<Element, String>();
+        List<Element> texts = slideTextShapes(slide);
+        for (int i = 0; i < texts.size(); i++) ctx.roles.put(texts.get(i), i == 0 ? "title" : "body" + (i - 1));
+        // Yer tutucu konumları düzen/ana slayttan gelir
+        for (String[] rel : ctx.rels.values()) {
+            if (rel[1].endsWith("/slideLayout") && zf.getEntry(rel[0]) != null) {
+                ctx.layout = parseXml(zipBytes(zf, rel[0]));
+                for (String[] mrel : relsOf(zf, rel[0]).values()) {
+                    if (mrel[1].endsWith("/slideMaster") && zf.getEntry(mrel[0]) != null) {
+                        ctx.master = parseXml(zipBytes(zf, mrel[0]));
+                    }
+                }
+            }
+        }
+        Element cSld = firstChild(slide.getDocumentElement(), P_NS, "cSld");
+        Element bg = cSld == null ? null : firstChild(cSld, P_NS, "bg");
+        if (bg != null) {
+            List<Element> fills = descendants(bg, A_NS, "solidFill");
+            if (!fills.isEmpty()) {
+                String c = ChartEngine.colorFrom(fills.get(0), accents);
+                if (c != null) item.bgColor = ChartEngine.argb(c);
+            }
+        }
+        Element tree = cSld == null ? null : firstChild(cSld, P_NS, "spTree");
+        if (tree != null) collectShapes(tree, ctx, item.shapes, null);
+    }
+
+    /** a:xfrm -> {x, y, cx, cy} EMU; yoksa null. */
+    private static double[] xfrmOf(Element el) {
+        Element spPr = firstChild(el, P_NS, "spPr");
+        Element xfrm = null;
+        if (spPr != null) xfrm = firstChild(spPr, A_NS, "xfrm");
+        if (xfrm == null) xfrm = firstChild(el, P_NS, "xfrm");
+        if (xfrm == null) {
+            Element gsp = firstChild(el, P_NS, "grpSpPr");
+            if (gsp != null) xfrm = firstChild(gsp, A_NS, "xfrm");
+        }
+        if (xfrm == null) return null;
+        Element off = firstChild(xfrm, A_NS, "off"), ext = firstChild(xfrm, A_NS, "ext");
+        if (off == null || ext == null) return null;
+        try {
+            return new double[]{Double.parseDouble(off.getAttribute("x")), Double.parseDouble(off.getAttribute("y")),
+                    Double.parseDouble(ext.getAttribute("cx")), Double.parseDouble(ext.getAttribute("cy"))};
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static Element placeholderOf(Element sp) {
+        List<Element> phs = descendants(sp, P_NS, "ph");
+        return phs.isEmpty() ? null : phs.get(0);
+    }
+
+    private static double[] inheritedXfrm(Element ph, ShapeCtx ctx) {
+        String type = ph.getAttribute("type");
+        String idx = ph.getAttribute("idx");
+        for (Document d : new Document[]{ctx.layout, ctx.master}) {
+            if (d == null) continue;
+            for (Element sp : descendants(d.getDocumentElement(), P_NS, "sp")) {
+                Element lph = placeholderOf(sp);
+                if (lph == null) continue;
+                boolean same = (!idx.isEmpty() && idx.equals(lph.getAttribute("idx")))
+                        || (!type.isEmpty() && type.equals(lph.getAttribute("type")))
+                        || ("ctrTitle".equals(type) && "title".equals(lph.getAttribute("type")))
+                        || (type.isEmpty() && idx.isEmpty() && "body".equals(lph.getAttribute("type")));
+                if (same) {
+                    double[] x = xfrmOf(sp);
+                    if (x != null) return x;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static double defaultSize(Element ph) {
+        if (ph == null) return 18;
+        String t = ph.getAttribute("type");
+        if ("title".equals(t)) return 40;
+        if ("ctrTitle".equals(t)) return 44;
+        if ("subTitle".equals(t)) return 24;
+        return 24;
+    }
+
+    private interface Xf {
+        double[] map(double[] r);
+    }
+
+    private static void collectShapes(Element tree, final ShapeCtx ctx, List<SlideShape> out, Xf xf) throws Exception {
+        for (Node n = tree.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (!(n instanceof Element)) continue;
+            Element el = (Element) n;
+            String ln = el.getLocalName();
+            if ("AlternateContent".equals(ln)) {
+                Element choice = null;
+                for (Node c = el.getFirstChild(); c != null; c = c.getNextSibling()) {
+                    if (c instanceof Element && "Choice".equals(c.getLocalName())) {
+                        choice = (Element) c;
+                        break;
+                    }
+                }
+                if (choice != null) collectShapes(choice, ctx, out, xf);
+                continue;
+            }
+            if (!"sp".equals(ln) && !"pic".equals(ln) && !"graphicFrame".equals(ln) && !"grpSp".equals(ln)
+                    && !"cxnSp".equals(ln)) continue;
+            double[] r = xfrmOf(el);
+            Element ph = placeholderOf(el);
+            if (r == null && ph != null) r = inheritedXfrm(ph, ctx);
+            if (r == null) continue;
+            if (xf != null) r = xf.map(r);
+            if ("grpSp".equals(ln)) {
+                Element gsp = firstChild(el, P_NS, "grpSpPr");
+                Element gx = gsp == null ? null : firstChild(gsp, A_NS, "xfrm");
+                Element chOff = gx == null ? null : firstChild(gx, A_NS, "chOff");
+                Element chExt = gx == null ? null : firstChild(gx, A_NS, "chExt");
+                if (chOff != null && chExt != null) {
+                    final double gx0 = r[0], gy0 = r[1], gw = r[2], gh = r[3];
+                    final double cx0 = Double.parseDouble(chOff.getAttribute("x"));
+                    final double cy0 = Double.parseDouble(chOff.getAttribute("y"));
+                    final double cw = Math.max(1, Double.parseDouble(chExt.getAttribute("cx")));
+                    final double ch = Math.max(1, Double.parseDouble(chExt.getAttribute("cy")));
+                    collectShapes(el, ctx, out, new Xf() {
+                        @Override
+                        public double[] map(double[] a) {
+                            double sx = gw / cw, sy = gh / ch;
+                            return new double[]{gx0 + (a[0] - cx0) * sx, gy0 + (a[1] - cy0) * sy, a[2] * sx, a[3] * sy};
+                        }
+                    });
+                }
+                continue;
+            }
+            SlideShape shp = new SlideShape();
+            shp.x = r[0] / ctx.sw;
+            shp.y = r[1] / ctx.sh;
+            shp.w = r[2] / ctx.sw;
+            shp.h = r[3] / ctx.sh;
+            Element spPr = firstChild(el, P_NS, "spPr");
+            if (spPr != null) {
+                Element xfrm = firstChild(spPr, A_NS, "xfrm");
+                if (xfrm != null && xfrm.hasAttribute("rot")) {
+                    try {
+                        shp.rotation = Integer.parseInt(xfrm.getAttribute("rot")) / 60000.0;
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+            if ("graphicFrame".equals(ln)) {
+                List<Element> charts = descendants(el, ChartEngine.C_NS, "chart");
+                if (!charts.isEmpty()) {
+                    String[] rel = ctx.rels.get(charts.get(0).getAttributeNS(R_NS, "id"));
+                    if (rel != null) {
+                        shp.kind = "chart";
+                        shp.chart = ChartEngine.load(ctx.zf, rel[0], ctx.accents, null);
+                        out.add(shp);
+                    }
+                    continue;
+                }
+                List<Element> tbls = descendants(el, A_NS, "tbl");
+                if (!tbls.isEmpty()) {
+                    shp.kind = "table";
+                    for (Element tr : descendants(tbls.get(0), A_NS, "tr")) {
+                        List<String> row = new ArrayList<String>();
+                        for (Element tc : children(tr, A_NS, "tc")) {
+                            StringBuilder sb = new StringBuilder();
+                            for (Element t : descendants(tc, A_NS, "t")) sb.append(t.getTextContent());
+                            row.add(sb.toString());
+                        }
+                        shp.table.add(row);
+                    }
+                    out.add(shp);
+                }
+                continue;
+            }
+            if ("pic".equals(ln)) {
+                List<Element> blips = descendants(el, A_NS, "blip");
+                if (blips.isEmpty()) continue;
+                String[] rel = ctx.rels.get(blips.get(0).getAttributeNS(R_NS, "embed"));
+                if (rel == null) continue;
+                byte[] data = zipBytes(ctx.zf, rel[0]);
+                if (data == null) continue;
+                String ext = rel[0].contains(".") ? rel[0].substring(rel[0].lastIndexOf('.')) : ".png";
+                ctx.counter[0]++;
+                File f = new File(ctx.imageDir, "slayt_resim_" + ctx.counter[0] + ext);
+                try (FileOutputStream fo = new FileOutputStream(f)) {
+                    fo.write(data);
+                }
+                shp.kind = "picture";
+                shp.imagePath = f.getAbsolutePath();
+                out.add(shp);
+                continue;
+            }
+            // sp / cxnSp: dolgu, çizgi, metin
+            if (spPr != null) {
+                Element fill = firstChild(spPr, A_NS, "solidFill");
+                if (fill != null) {
+                    String c = ChartEngine.colorFrom(fill, ctx.accents);
+                    if (c != null) shp.fill = ChartEngine.argb(c);
+                }
+                Element lnEl = firstChild(spPr, A_NS, "ln");
+                if (lnEl != null && firstChild(lnEl, A_NS, "noFill") == null) {
+                    Element lf = firstChild(lnEl, A_NS, "solidFill");
+                    if (lf != null) {
+                        String c = ChartEngine.colorFrom(lf, ctx.accents);
+                        if (c != null) shp.line = ChartEngine.argb(c);
+                    }
+                }
+                Element geom = firstChild(spPr, A_NS, "prstGeom");
+                if (geom != null) shp.geom = geom.getAttribute("prst");
+            }
+            Element txBody = firstChild(el, P_NS, "txBody");
+            if (txBody != null) {
+                shp.kind = "text";
+                double def = defaultSize(ph);
+                Element bodyPr = firstChild(txBody, A_NS, "bodyPr");
+                double scale = 1.0;
+                if (bodyPr != null) {
+                    if (!bodyPr.getAttribute("anchor").isEmpty()) shp.anchor = bodyPr.getAttribute("anchor");
+                    Element na = firstChild(bodyPr, A_NS, "normAutofit");
+                    if (na != null && !na.getAttribute("fontScale").isEmpty()) {
+                        try {
+                            scale = Integer.parseInt(na.getAttribute("fontScale")) / 100000.0;
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+                for (Element p : children(txBody, A_NS, "p")) {
+                    SlidePara para = new SlidePara();
+                    StringBuilder sb = new StringBuilder();
+                    Double size = null;
+                    for (Node rn = p.getFirstChild(); rn != null; rn = rn.getNextSibling()) {
+                        if (!(rn instanceof Element)) continue;
+                        Element re = (Element) rn;
+                        String rl = re.getLocalName();
+                        if ("r".equals(rl) || "fld".equals(rl)) {
+                            Element t = firstChild(re, A_NS, "t");
+                            if (t != null) sb.append(t.getTextContent());
+                            Element rPr = firstChild(re, A_NS, "rPr");
+                            if (rPr != null) {
+                                if (size == null && !rPr.getAttribute("sz").isEmpty()) {
+                                    try {
+                                        size = Integer.parseInt(rPr.getAttribute("sz")) / 100.0;
+                                    } catch (NumberFormatException ignored) {}
+                                }
+                                if ("1".equals(rPr.getAttribute("b"))) para.bold = true;
+                                if ("1".equals(rPr.getAttribute("i"))) para.italic = true;
+                                Element sf = firstChild(rPr, A_NS, "solidFill");
+                                if (sf != null && para.color == 0) {
+                                    String c = ChartEngine.colorFrom(sf, ctx.accents);
+                                    if (c != null) para.color = ChartEngine.argb(c);
+                                }
+                            }
+                        } else if ("br".equals(rl)) {
+                            sb.append('\n');
+                        } else if ("endParaRPr".equals(rl) && size == null && !re.getAttribute("sz").isEmpty()) {
+                            try {
+                                size = Integer.parseInt(re.getAttribute("sz")) / 100.0;
+                            } catch (NumberFormatException ignored) {}
+                        }
+                    }
+                    Element pPr = firstChild(p, A_NS, "pPr");
+                    if (pPr != null) {
+                        if (!pPr.getAttribute("algn").isEmpty()) para.align = pPr.getAttribute("algn");
+                        if (!pPr.getAttribute("lvl").isEmpty()) {
+                            try {
+                                para.level = Integer.parseInt(pPr.getAttribute("lvl"));
+                            } catch (NumberFormatException ignored) {}
+                        }
+                        para.bullet = firstChild(pPr, A_NS, "buChar") != null;
+                    }
+                    para.text = sb.toString();
+                    para.sizePt = (size != null ? size : def) * scale;
+                    shp.paras.add(para);
+                }
+                String role = ctx.roles.get(el);
+                if (role != null) shp.role = role;
+                boolean empty = true;
+                for (SlidePara sp2 : shp.paras) if (!sp2.text.trim().isEmpty()) empty = false;
+                if (empty && ph != null && shp.role.isEmpty()) continue;
+            } else {
+                shp.kind = "shape";
+            }
+            if ("shape".equals(shp.kind) && shp.fill == 0 && shp.line == 0) continue;
+            out.add(shp);
+        }
     }
 
     /** Şeklin metnini değiştirir; paragraf düzeyi (madde işareti) ve ilk run biçimi korunur. */

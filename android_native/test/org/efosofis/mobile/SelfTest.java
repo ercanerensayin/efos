@@ -169,6 +169,72 @@ public final class SelfTest {
         } finally {
             deleteRec(tmp);
         }
+        // 9. Grafik motoru (v2.3)
+        String chartXml = "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" "
+                + "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:autoTitleDeleted val=\"0\"/>"
+                + "<c:plotArea><c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"percentStacked\"/>"
+                + "<c:dLbls><c:showVal val=\"1\"/></c:dLbls>"
+                + "<c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:tx><c:strRef><c:f>'Veri 1'!$B$1</c:f><c:strCache>"
+                + "<c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>Gelir</c:v></c:pt></c:strCache></c:strRef></c:tx>"
+                + "<c:spPr><a:solidFill><a:schemeClr val=\"accent2\"/></a:solidFill></c:spPr>"
+                + "<c:cat><c:numRef><c:f>'Veri 1'!$A$2:$A$3</c:f><c:numCache><c:formatCode>General</c:formatCode>"
+                + "<c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>2024</c:v></c:pt><c:pt idx=\"1\"><c:v>2025</c:v></c:pt>"
+                + "</c:numCache></c:numRef></c:cat><c:val><c:numRef><c:f>'Veri 1'!$B$2:$B$3</c:f><c:numCache>"
+                + "<c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>12.5</c:v></c:pt><c:pt idx=\"1\"><c:v>15</c:v></c:pt>"
+                + "</c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea><c:legend><c:legendPos val=\"b\"/>"
+                + "</c:legend></c:chart></c:chartSpace>";
+        ChartEngine.Model cm = ChartEngine.parse(chartXml.getBytes("UTF-8"), null, null);
+        check("bar".equals(cm.kind), "grafik türü");
+        check(cm.groups.get(0).horizontal && "percentStacked".equals(cm.groups.get(0).grouping), "çubuk + %100");
+        check("2024".equals(cm.categories.get(0)), "yıl kategorisi binlik ayırıcısız");
+        check(cm.allSeries().get(0).values.get(0) == 12.5, "seri değeri");
+        check("Gelir".equals(cm.title), "tek seri başlığı");
+        check(cm.allSeries().get(0).color == 0xFFED7D31, "tema rengi accent2");
+        check(cm.allSeries().get(0).showValue, "veri etiketi");
+        check("b".equals(cm.legendPos), "lejant konumu");
+        check("%100 yığılmış çubuk".equals(cm.typeLabel()), "tür etiketi");
+        ChartEngine.Model live = ChartEngine.parse(chartXml.getBytes("UTF-8"), null, new ChartEngine.Resolver() {
+            @Override
+            public java.util.List<String> resolve(String ref) {
+                Object[] p = ChartEngine.parseRef(ref);
+                if (p == null || !"Veri 1".equals(p[0])) return null;
+                java.util.List<String> out = new java.util.ArrayList<String>();
+                for (int r = (Integer) p[1]; r <= (Integer) p[3]; r++) out.add(String.valueOf(r * 10));
+                return out;
+            }
+
+            @Override
+            public boolean prefer() {
+                return true;
+            }
+        });
+        check(live.allSeries().get(0).values.get(1) == 20.0, "canlı hücre değeri grafiğe yansır");
+        String scatter = "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart>"
+                + "<c:plotArea><c:scatterChart/></c:plotArea></c:chart></c:chartSpace>";
+        check("dağılım".equals(ChartEngine.parse(scatter.getBytes("UTF-8"), null, null).unsupportedName), "desteklenmeyen tür");
+        check("1.234,5".equals(ChartEngine.formatNumber(1234.5, -1, false, true)), "Türkçe sayı");
+        check("%42,5".equals(ChartEngine.formatNumber(0.425, -1, true, false)), "Türkçe yüzde");
+        check(ChartEngine.niceTicks(0, 21.4, 5).get(ChartEngine.niceTicks(0, 21.4, 5).size() - 1) >= 21.4, "eksen aralığı");
+        double[][][] st = ChartEngine.stack(cm.groups.get(0), 2);
+        check(Math.abs(st[0][0][1] - 1.0) < 1e-9, "%100 yığılmış oran");
+
+        // 10. Sunu görünümü: şekiller, roller, slayt ölçüsü
+        File dir = Files.createTempDirectory("efos_apk_gorunum").toFile();
+        File showFile = new File(dir, "gorunum.pptx");
+        java.util.List<OfficeEngines.SlideItem> showIn = new java.util.ArrayList<OfficeEngines.SlideItem>();
+        showIn.add(new OfficeEngines.SlideItem("Başlık A", "Madde 1\nMadde 2", ""));
+        OfficeEngines.writePptx(showFile, showIn);
+        File imgDir = new File(dir, "img");
+        imgDir.mkdirs();
+        java.util.List<OfficeEngines.SlideItem> shown = OfficeEngines.readPptx(showFile, imgDir);
+        check(!shown.get(0).shapes.isEmpty(), "slayt şekilleri okundu");
+        boolean hasTitleRole = false;
+        for (OfficeEngines.SlideShape sh : shown.get(0).shapes) if ("title".equals(sh.role)) hasTitleRole = true;
+        check(hasTitleRole, "başlık şekli rolü");
+        check(Math.abs(shown.get(0).aspect - 16.0 / 9.0) < 0.01, "slayt oranı");
+        check(!shown.get(0).edited(), "yüklenen slayt değişmemiş sayılır");
+        deleteRec(dir);
+
         System.out.println("[BASARILI] Tum EFOS-Ofis Android cekirdek testleri gecti (" + passed + " kontrol).");
     }
 
