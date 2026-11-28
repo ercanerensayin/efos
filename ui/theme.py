@@ -180,6 +180,8 @@ QScrollBar::handle:horizontal {{ background: {scroll}; border-radius: 4px; min-w
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
+QScrollArea {{ background: transparent; border: none; }}
+QWidget#chartInner {{ background: transparent; }}
 QSplitter::handle {{ background-color: transparent; }}
 QSplitter::handle:hover {{ background-color: {border}; }}
 QStatusBar {{ background-color: {surface}; border-top: 1px solid {border}; color: {muted}; }}
@@ -201,8 +203,33 @@ _DARK = dict(
     scroll="#334155", tooltip="#334155",
 )
 
+def theme_palette(dark: bool):
+    """Stil sayfasının ulaşmadığı yerel bileşenler (kaydırma alanı, açılır liste) için palet."""
+    from PyQt6.QtGui import QColor, QPalette
+
+    c = _DARK if dark else _LIGHT
+    pal = QPalette()
+    roles = {
+        QPalette.ColorRole.Window: c["window"],
+        QPalette.ColorRole.WindowText: c["text"],
+        QPalette.ColorRole.Base: c["input"],
+        QPalette.ColorRole.AlternateBase: c["alt_row"],
+        QPalette.ColorRole.Text: c["text"],
+        QPalette.ColorRole.Button: c["surface"],
+        QPalette.ColorRole.ButtonText: c["text"],
+        QPalette.ColorRole.Highlight: c["accent"],
+        QPalette.ColorRole.HighlightedText: "#ffffff",
+        QPalette.ColorRole.ToolTipBase: c["tooltip"],
+        QPalette.ColorRole.ToolTipText: "#ffffff",
+        QPalette.ColorRole.PlaceholderText: c["muted"],
+    }
+    for role, col in roles.items():
+        pal.setColor(role, QColor(col))
+    return pal
+
+
 LIGHT_THEME = _BASE.format(**_LIGHT)
 DARK_THEME = _BASE.format(**_DARK)
 PALETTES = {"light": _LIGHT, "dark": _DARK}
 
-__all__ = ["LIGHT_THEME", "DARK_THEME", "PALETTES"]
+__all__ = ["LIGHT_THEME", "DARK_THEME", "PALETTES", "theme_palette"]

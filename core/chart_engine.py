@@ -893,7 +893,8 @@ def _draw_legend(p, rect, pos, entries, fm, fg):
     sw = fm.height() * 0.7
     pad = fm.height() * 0.4
     if pos in ("r", "l", "tr"):
-        max_w = min(rect.width() * 0.35, max(fm.horizontalAdvance(t) for t, _ in entries) + sw + pad * 3)
+        # +6: Windows yazı tipi yuvarlamasında metnin "İstan…" diye kısalmaması için pay
+        max_w = min(rect.width() * 0.38, max(fm.horizontalAdvance(t) for t, _ in entries) + sw + pad * 3 + 6)
         lh = fm.height() * 1.25
         total_h = lh * len(entries)
         x = rect.right() - max_w if pos != "l" else rect.left()
@@ -914,7 +915,7 @@ def _draw_legend(p, rect, pos, entries, fm, fg):
     lh = fm.height() * 1.3
     items = []
     for text, col in entries:
-        tw = min(fm.horizontalAdvance(text), rect.width() * 0.6)
+        tw = min(fm.horizontalAdvance(text) + 6, rect.width() * 0.6)
         items.append((text, col, sw + pad + tw + pad * 2))
     lines: List[List[Tuple[str, str, float]]] = [[]]
     cur = 0.0

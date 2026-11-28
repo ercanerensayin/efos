@@ -182,7 +182,8 @@ class DocumentEditorTab(QWidget):
         self.size_box.addItems(["9", "10", "11", "12", "14", "16", "18", "22", "26", "32"])
         self.size_box.setCurrentText("11")
         self.size_box.setEditable(True)
-        self.size_box.setMaximumWidth(64)
+        self.size_box.setMinimumWidth(68)
+        self.size_box.setMaximumWidth(80)
         self.size_box.currentTextChanged.connect(self._set_font_size)
         tb.addWidget(self.size_box)
 

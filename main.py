@@ -52,7 +52,7 @@ from ui.sheet_editor import SpreadsheetEditorTab
 from ui.slide_editor import SlideEditorTab
 from ui import icons
 from ui.icons import tool_button
-from ui.theme import DARK_THEME, LIGHT_THEME
+from ui.theme import DARK_THEME, LIGHT_THEME, theme_palette
 
 
 APP_VERSION = "2.3.0"
@@ -477,7 +477,9 @@ class EfosOfisWindow(QMainWindow):
 
     def apply_theme(self, dark: bool) -> None:
         self._dark_mode = dark
-        QApplication.instance().setStyleSheet(DARK_THEME if dark else LIGHT_THEME)
+        app = QApplication.instance()
+        app.setPalette(theme_palette(dark))
+        app.setStyleSheet(DARK_THEME if dark else LIGHT_THEME)
         icons.refresh(dark)
         icons.set_icon(self.theme_btn, "sun" if dark else "moon")
         self.theme_btn.setToolTip("Açık temaya geç" if dark else "Koyu temaya geç")

@@ -255,6 +255,7 @@ class _ChartPanel(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.inner = QWidget()
+        self.inner.setObjectName("chartInner")
         self.inner_lay = QVBoxLayout(self.inner)
         self.inner_lay.setContentsMargins(0, 0, 6, 0)
         self.inner_lay.setSpacing(10)
