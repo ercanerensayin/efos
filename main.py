@@ -527,10 +527,34 @@ class EfosOfisWindow(QMainWindow):
         event.accept()
 
 
+def _screenshot_check(window: "EfosOfisWindow", app: QApplication, args: list) -> int:
+    """Derleme denetimi: --efos-ekran <klasör> <dosyalar...> verilen dosyaları açar,
+    her sekmenin açık ve koyu tema ekran görüntüsünü kaydeder ve çıkar (CI için)."""
+    out_dir = args[0]
+    os.makedirs(out_dir, exist_ok=True)
+    for path in args[1:]:
+        if os.path.isfile(path):
+            window.open_by_path(path)
+    window.resize(1440, 900)
+    app.processEvents()
+    for dark in (False, True):
+        window.apply_theme(dark)
+        for i in range(window.tabs.count()):
+            window.tabs.setCurrentIndex(i)
+            for _ in range(3):
+                app.processEvents()
+            name = f"{'koyu' if dark else 'acik'}_{i}.png"
+            window.grab().save(os.path.join(out_dir, name))
+    return 0
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("EFOS-Ofis")
     window = EfosOfisWindow()
+    if "--efos-ekran" in sys.argv:
+        idx = sys.argv.index("--efos-ekran")
+        return _screenshot_check(window, app, sys.argv[idx + 1:])
     window.show()
 
     for arg in sys.argv[1:]:

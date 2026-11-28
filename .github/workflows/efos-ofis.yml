@@ -42,6 +42,21 @@ jobs:
           assert json.loads(out[0])["result"]["serverInfo"]["name"] == "efos-ofis"
           assert len(json.loads(out[1])["result"]["tools"]) >= 23
           print("MCP kipi çalışıyor")
+      - name: EXE arayüz denetimi (grafikli örnek dosyalarla ekran görüntüleri)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python tests/fixtures_tools/make_samples.py ornek
+          $env:QT_QPA_PLATFORM = "windows"
+          $p = Start-Process -FilePath "dist\EFOS-Ofis.exe" -ArgumentList "--efos-ekran", "ekran", "ornek\ornek_belge.docx", "ornek\ornek_tablo.xlsx", "ornek\ornek_sunu.pptx" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "EXE ekran denetimi hata kodu: $($p.ExitCode)" }
+          $n = (Get-ChildItem ekran -Filter *.png).Count
+          Write-Host "ekran görüntüsü: $n"
+          if ($n -lt 12) { throw "Beklenen 12 ekran görüntüsü, bulunan: $n" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EFOS-Ofis-Ekran
+          path: ekran/*.png
       - name: Klasör sürümü (hızlı açılış + efos-mcp.exe)
         env:
           EFOS_ONEDIR: "1"
