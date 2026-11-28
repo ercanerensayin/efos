@@ -17,6 +17,7 @@ datas = []
 binaries = []
 hiddenimports = [
     "PyQt6.QtPrintSupport",
+    "PyQt6.QtSvg",
     "docx",
     "openpyxl",
     "pptx",

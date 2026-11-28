@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import copy
 import os
+import tempfile
 from typing import List, Optional
 
-from PyQt6.QtCore import QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPixmap
+from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QKeyEvent, QPainter
 from PyQt6.QtWidgets import (
     QColorDialog,
     QComboBox,
@@ -18,8 +19,9 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
-    QPushButton,
+    QSizePolicy,
     QSplitter,
     QTextEdit,
     QToolBar,
@@ -28,6 +30,8 @@ from PyQt6.QtWidgets import (
 )
 
 from core.pptx_engine import SLIDE_THEMES, SlideData, load_pptx, save_pptx
+from ui.icons import tool_button
+from ui.slide_render import paint_slide, slide_thumbnail
 
 
 LAYOUT_LABELS = [
@@ -37,131 +41,43 @@ LAYOUT_LABELS = [
 ]
 
 
-class _SlideCanvas(QWidget):
-    """16:9 oranında canlı slayt önizlemesi ve tam ekran sunum çizici."""
+def _thumb_icon(sd: SlideData, number: int) -> QIcon:
+    """Seçiliyken mavi örtü almayan küçük resim simgesi."""
+    pm = slide_thumbnail(sd, number)
+    ic = QIcon(pm)
+    ic.addPixmap(pm, QIcon.Mode.Selected)
+    return ic
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+
+class _SlideCanvas(QWidget):
+    """Canlı slayt önizlemesi ve tam ekran sunum çizici (dosyadaki görünümle)."""
+
+    def __init__(self, parent: Optional[QWidget] = None, framed: bool = True) -> None:
         super().__init__(parent)
         self._slide = SlideData()
         self._slide_number = 1
-        self._pixmap_cache: Optional[QPixmap] = None
-        self._cached_img_path = ""
+        self._framed = framed
         self.setMinimumSize(480, 270)
 
     def set_slide(self, slide: SlideData, slide_number: int) -> None:
         self._slide = slide
         self._slide_number = slide_number
-        if slide.image_path != self._cached_img_path:
-            self._cached_img_path = slide.image_path
-            if slide.image_path and os.path.isfile(slide.image_path):
-                self._pixmap_cache = QPixmap(slide.image_path)
-            else:
-                self._pixmap_cache = None
         self.update()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        outer = QRectF(self.rect()).adjusted(12, 12, -12, -12) if self._framed else QRectF(self.rect())
+        if self._framed:
+            # Kâğıt gölgesi hissi
+            from ui.slide_render import fit_rect
 
-        # Arka plan çerçevesi (16:9 oranını koru)
-        w, h = self.width(), self.height()
-        target_w = w
-        target_h = int(w * 9 / 16)
-        if target_h > h:
-            target_h = h
-            target_w = int(h * 16 / 9)
-        ox = (w - target_w) // 2
-        oy = (h - target_h) // 2
-        rect = QRectF(ox, oy, target_w, target_h)
-
-        sd = self._slide
-        bg = QColor(sd.bg_color or "#FFFFFF")
-        fg = QColor(sd.text_color or "#0F172A")
-        accent = QColor(sd.accent_color or "#2563EB")
-
-        painter.fillRect(rect, bg)
-        painter.setPen(QColor("#CBD5E1"))
-        painter.drawRect(rect)
-
-        scale = target_w / 960.0
-
-        # Üst vurgu şeridi
-        bar_h = max(4.0, 12.0 * scale)
-        painter.fillRect(QRectF(ox, oy, target_w, bar_h), accent)
-
-        pad_x = 56.0 * scale
-        pad_y = 40.0 * scale
-
-        if sd.layout == "title":
-            title_font = QFont("Calibri", max(12, int(34 * scale)), QFont.Weight.Bold)
-            painter.setFont(title_font)
-            painter.setPen(fg)
-            title_rect = QRectF(ox + pad_x, oy + target_h * 0.28, target_w - 2 * pad_x, target_h * 0.26)
-            painter.drawText(
-                title_rect,
-                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                sd.title,
-            )
-
-            sub_font = QFont("Calibri", max(10, int(18 * scale)))
-            painter.setFont(sub_font)
-            painter.setPen(accent)
-            sub_rect = QRectF(ox + pad_x * 1.5, oy + target_h * 0.56, target_w - 3 * pad_x, target_h * 0.22)
-            painter.drawText(
-                sub_rect,
-                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
-                sd.body,
-            )
-        else:
-            title_font = QFont("Calibri", max(11, int(24 * scale)), QFont.Weight.Bold)
-            painter.setFont(title_font)
-            painter.setPen(accent)
-            title_rect = QRectF(ox + pad_x, oy + pad_y, target_w - 2 * pad_x, 64 * scale)
-            painter.drawText(
-                title_rect,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
-                sd.title,
-            )
-
-            body_top = oy + pad_y + 74 * scale
-            body_h = target_h - (pad_y + 115 * scale)
-            body_font = QFont("Calibri", max(9, int(15 * scale)))
-            painter.setFont(body_font)
-            painter.setPen(fg)
-
-            if sd.layout == "two_col":
-                col_w = (target_w - 2 * pad_x - 28 * scale) / 2
-                left_rect = QRectF(ox + pad_x, body_top, col_w, body_h)
-                right_rect = QRectF(ox + pad_x + col_w + 28 * scale, body_top, col_w, body_h)
-                painter.drawText(left_rect, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, sd.body)
-                painter.drawText(right_rect, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, sd.right_body)
-            elif self._pixmap_cache and not self._pixmap_cache.isNull():
-                left_w = (target_w - 2 * pad_x) * 0.54
-                body_rect = QRectF(ox + pad_x, body_top, left_w, body_h)
-                painter.drawText(body_rect, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, sd.body)
-
-                img_x = ox + pad_x + left_w + 24 * scale
-                img_w = (target_w - 2 * pad_x) * 0.43
-                scaled = self._pixmap_cache.scaled(
-                    int(img_w),
-                    int(body_h),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                draw_x = img_x + (img_w - scaled.width()) / 2
-                draw_y = body_top + (body_h - scaled.height()) / 2
-                painter.drawPixmap(int(draw_x), int(draw_y), scaled)
-            else:
-                body_rect = QRectF(ox + pad_x, body_top, target_w - 2 * pad_x, body_h)
-                painter.drawText(body_rect, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, sd.body)
-
-        # Slayt numarası
-        num_font = QFont("Calibri", max(8, int(11 * scale)))
-        painter.setFont(num_font)
-        painter.setPen(accent)
-        num_rect = QRectF(ox + target_w - 64 * scale, oy + target_h - 32 * scale, 48 * scale, 22 * scale)
-        painter.drawText(num_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(self._slide_number))
+            aspect = self._slide.aspect if self._slide.shapes else 16 / 9
+            r = fit_rect(outer, aspect)
+            for k, alpha in ((6, 18), (3, 30)):
+                painter.fillRect(r.translated(0, k * 0.6).adjusted(-k * 0.3, 0, k * 0.3, k * 0.3),
+                                 QColor(15, 23, 42, alpha))
+        paint_slide(painter, outer, self._slide, self._slide_number, frame=self._framed)
+        painter.end()
 
 
 class _SlideshowDialog(QDialog):
@@ -176,7 +92,7 @@ class _SlideshowDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.canvas = _SlideCanvas(self)
+        self.canvas = _SlideCanvas(self, framed=False)
         layout.addWidget(self.canvas, 1)
 
         self._show_current()
@@ -216,6 +132,7 @@ class SlideEditorTab(QWidget):
         self._loading_ui = False
         # Kaydederken temel alınacak orijinal .pptx (grafik, resim, tema korunur)
         self._source_path: Optional[str] = None
+        self._image_dir = tempfile.mkdtemp(prefix="efos_sunu_")
         self.slides: List[SlideData] = [
             SlideData(
                 title="Sunum Başlığı",
@@ -237,7 +154,18 @@ class SlideEditorTab(QWidget):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addWidget(QLabel("Slaytlar"))
         self.slide_list = QListWidget()
-        self.slide_list.setMaximumWidth(220)
+        self.slide_list.setObjectName("slideList")
+        self.slide_list.setIconSize(QSize(176, 99))
+        self.slide_list.setViewMode(QListWidget.ViewMode.IconMode)
+        self.slide_list.setFlow(QListWidget.Flow.TopToBottom)
+        self.slide_list.setWrapping(False)
+        self.slide_list.setMovement(QListWidget.Movement.Static)
+        self.slide_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.slide_list.setWordWrap(True)
+        self.slide_list.setGridSize(QSize(196, 132))
+        self.slide_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.slide_list.setMinimumWidth(212)
+        self.slide_list.setMaximumWidth(240)
         self.slide_list.currentRowChanged.connect(self._on_slide_selected)
         left_layout.addWidget(self.slide_list, 1)
         splitter.addWidget(left_panel)
@@ -296,65 +224,42 @@ class SlideEditorTab(QWidget):
 
     def display_title(self) -> str:
         base = os.path.basename(self.filepath) if self.filepath else "Yeni Sunu.pptx"
-        return f"📽️ {base}{'*' if self._is_modified else ''}"
+        return f"{base}{'*' if self._is_modified else ''}"
 
     def _build_toolbar(self) -> QToolBar:
         tb = QToolBar()
         tb.setMovable(False)
 
-        add_btn = QPushButton("+ Slayt")
-        add_btn.clicked.connect(self.add_slide)
-        tb.addWidget(add_btn)
-
-        dup_btn = QPushButton("Çoğalt")
-        dup_btn.clicked.connect(self.duplicate_slide)
-        tb.addWidget(dup_btn)
-
-        del_btn = QPushButton("Sil")
-        del_btn.clicked.connect(self.delete_slide)
-        tb.addWidget(del_btn)
-
-        up_btn = QPushButton("↑")
-        up_btn.setToolTip("Slaytı Yukarı Taşı")
-        up_btn.clicked.connect(lambda: self.move_slide(-1))
-        tb.addWidget(up_btn)
-
-        down_btn = QPushButton("↓")
-        down_btn.setToolTip("Slaytı Aşağı Taşı")
-        down_btn.clicked.connect(lambda: self.move_slide(1))
-        tb.addWidget(down_btn)
+        tb.addWidget(tool_button("Yeni Slayt", "plus", "Yeni slayt ekle", self.add_slide, show_text=True))
+        tb.addWidget(tool_button("Çoğalt", "copy", "Slaytı çoğalt", self.duplicate_slide))
+        tb.addWidget(tool_button("Sil", "trash-2", "Slaytı sil", self.delete_slide))
+        tb.addWidget(tool_button("Yukarı", "arrow-up", "Slaytı yukarı taşı", lambda: self.move_slide(-1)))
+        tb.addWidget(tool_button("Aşağı", "arrow-down", "Slaytı aşağı taşı", lambda: self.move_slide(1)))
 
         tb.addSeparator()
 
         self.layout_box = QComboBox()
+        self.layout_box.setToolTip("Yeni slaytların düzeni")
         for label, code in LAYOUT_LABELS:
             self.layout_box.addItem(label, code)
         self.layout_box.currentIndexChanged.connect(self._on_layout_changed)
         tb.addWidget(self.layout_box)
 
         self.theme_box = QComboBox()
+        self.theme_box.setToolTip("Renk teması")
         self.theme_box.addItems(list(SLIDE_THEMES.keys()))
         self.theme_box.currentTextChanged.connect(self._apply_theme_preset)
         tb.addWidget(self.theme_box)
 
-        bg_btn = QPushButton("Arka Plan")
-        bg_btn.clicked.connect(self._pick_bg)
-        tb.addWidget(bg_btn)
+        tb.addWidget(tool_button("Arka plan", "paintbrush", "Slayt arka plan rengi", self._pick_bg))
+        tb.addWidget(tool_button("Görsel ekle", "image-plus", "Slayta görsel ekle", self._pick_image))
+        tb.addWidget(tool_button("Görseli kaldır", "image-off", "Eklenen görseli kaldır", self._clear_image))
 
-        img_btn = QPushButton("+ Görsel")
-        img_btn.clicked.connect(self._pick_image)
-        tb.addWidget(img_btn)
-
-        clear_img_btn = QPushButton("Görseli Kaldır")
-        clear_img_btn.clicked.connect(self._clear_image)
-        tb.addWidget(clear_img_btn)
-
-        tb.addSeparator()
-
-        present_btn = QPushButton("▶ Sunumu Başlat (F5)")
-        present_btn.setObjectName("primaryBtn")
-        present_btn.clicked.connect(self.start_slideshow)
-        tb.addWidget(present_btn)
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+        tb.addWidget(tool_button("Sunumu Başlat", "play", "Sunumu başlat (F5)", self.start_slideshow,
+                                 show_text=True, primary=True))
 
         return tb
 
@@ -369,7 +274,8 @@ class SlideEditorTab(QWidget):
         self.slide_list.clear()
         for i, sd in enumerate(self.slides):
             short_title = (sd.title or "Başlıksız").strip()[:24]
-            self.slide_list.addItem(f"{i + 1}. {short_title}")
+            item = QListWidgetItem(_thumb_icon(sd, i + 1), f"{i + 1}. {short_title}")
+            self.slide_list.addItem(item)
         target = max(0, min(select_index, len(self.slides) - 1))
         self.slide_list.setCurrentRow(target)
         self.slide_list.blockSignals(False)
@@ -407,7 +313,24 @@ class SlideEditorTab(QWidget):
         if item:
             item.setText(f"{idx + 1}. {(sd.title or 'Başlıksız')[:24]}")
         self.canvas.set_slide(sd, idx + 1)
+        self._schedule_thumb(idx)
         self._mark_modified()
+
+    def _schedule_thumb(self, idx: int) -> None:
+        """Yazarken küçük resmi her tuşta değil, kısa bir duraksamadan sonra yeniler."""
+        self._thumb_idx = idx
+        if not hasattr(self, "_thumb_timer"):
+            self._thumb_timer = QTimer(self)
+            self._thumb_timer.setSingleShot(True)
+            self._thumb_timer.timeout.connect(self._refresh_thumb)
+        self._thumb_timer.start(350)
+
+    def _refresh_thumb(self) -> None:
+        idx = getattr(self, "_thumb_idx", -1)
+        if 0 <= idx < len(self.slides):
+            item = self.slide_list.item(idx)
+            if item:
+                item.setIcon(_thumb_icon(self.slides[idx], idx + 1))
 
     def _on_layout_changed(self) -> None:
         if self._loading_ui or not self.slides:
@@ -429,6 +352,10 @@ class SlideEditorTab(QWidget):
             sd.accent_color = preset["accent_color"]
         idx = self._current_index()
         self.canvas.set_slide(self.slides[idx], idx + 1)
+        for i in range(len(self.slides)):
+            it = self.slide_list.item(i)
+            if it:
+                it.setIcon(_thumb_icon(self.slides[i], i + 1))
         self._mark_modified()
 
     def _pick_bg(self) -> None:
@@ -440,6 +367,7 @@ class SlideEditorTab(QWidget):
             lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
             sd.text_color = "#F8FAFC" if lum < 128 else "#0F172A"
             self.canvas.set_slide(sd, idx + 1)
+            self._schedule_thumb(idx)
             self._mark_modified()
 
     def _pick_image(self) -> None:
@@ -512,7 +440,7 @@ class SlideEditorTab(QWidget):
             self.modified_changed.emit(True)
 
     def load_file(self, filepath: str) -> None:
-        self.slides = load_pptx(filepath)
+        self.slides = load_pptx(filepath, with_shapes=True, image_dir=self._image_dir)
         self.filepath = filepath
         self._source_path = filepath
         self._is_modified = False
@@ -541,7 +469,7 @@ class SlideEditorTab(QWidget):
         # Kaydedilen dosyayı yeni temel kabul et (slayt sırası/kimlikleri güncellenir)
         current = self._current_index()
         try:
-            self.slides = load_pptx(target)
+            self.slides = load_pptx(target, with_shapes=True, image_dir=self._image_dir)
             self._source_path = target
             self._rebuild_slide_list(select_index=min(current, len(self.slides) - 1))
         except Exception:  # noqa: BLE001

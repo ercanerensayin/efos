@@ -23,11 +23,13 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QFontComboBox,
     QFormLayout,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTextEdit,
     QToolBar,
@@ -35,7 +37,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.docx_engine import load_docx_to_html, save_html_to_docx, unsupported_parts
+from core.docx_engine import load_docx_to_html, new_object_token, page_setup, save_html_to_docx, unsupported_parts
+from ui.icons import tool_button
 from ui.save_guard import confirm_lossy_overwrite
 
 
@@ -114,6 +117,7 @@ class DocumentEditorTab(QWidget):
         # Kaydederken temel alınacak orijinal .docx (üstbilgi, sayfa yapısı, stiller)
         self._source_path: Optional[str] = None
         self._lossy_parts: list = []
+        self._object_token: Optional[str] = None
         self._image_dir = tempfile.mkdtemp(prefix="efos_belge_")
 
         layout = QVBoxLayout(self)
@@ -124,10 +128,25 @@ class DocumentEditorTab(QWidget):
         layout.addWidget(self.toolbar)
 
         self.editor = QTextEdit()
+        self.editor.setObjectName("paper")
         self.editor.setAcceptRichText(True)
         self.editor.setFont(QFont("Calibri", 11))
         self.editor.setPlaceholderText("Belgenizi buraya yazın...")
-        layout.addWidget(self.editor, 1)
+        # Gri masa üzerinde ortalanmış A4 kâğıt
+        canvas = QWidget()
+        canvas.setObjectName("docCanvas")
+        canvas_lay = QHBoxLayout(canvas)
+        canvas_lay.setContentsMargins(16, 14, 16, 0)
+        canvas_lay.addStretch(1)
+        canvas_lay.addWidget(self.editor, 100)
+        canvas_lay.addStretch(1)
+        shadow = QGraphicsDropShadowEffect(self.editor)
+        shadow.setBlurRadius(22)
+        shadow.setOffset(0, 3)
+        shadow.setColor(QColor(15, 23, 42, 60))
+        self.editor.setGraphicsEffect(shadow)
+        self.apply_page_setup(None)
+        layout.addWidget(canvas, 1)
 
         footer = QHBoxLayout()
         self.stats_label = QLabel("0 kelime | 0 karakter")
@@ -147,7 +166,7 @@ class DocumentEditorTab(QWidget):
 
     def display_title(self) -> str:
         base = os.path.basename(self.filepath) if self.filepath else "Yeni Belge.docx"
-        return f"📄 {base}{'*' if self._is_modified else ''}"
+        return f"{base}{'*' if self._is_modified else ''}"
 
     def _build_toolbar(self) -> QToolBar:
         tb = QToolBar()
@@ -169,66 +188,44 @@ class DocumentEditorTab(QWidget):
 
         tb.addSeparator()
 
-        self.bold_btn = QPushButton("K")
-        self.bold_btn.setCheckable(True)
-        self.bold_btn.setToolTip("Kalın (Ctrl+B)")
-        self.bold_btn.setStyleSheet("font-weight: bold;")
-        self.bold_btn.clicked.connect(self.toggle_bold)
+        self.bold_btn = tool_button("Kalın", "bold", "Kalın (Ctrl+B)", self.toggle_bold, checkable=True)
         tb.addWidget(self.bold_btn)
-
-        self.italic_btn = QPushButton("İ")
-        self.italic_btn.setCheckable(True)
-        self.italic_btn.setToolTip("İtalik (Ctrl+I)")
-        self.italic_btn.setStyleSheet("font-style: italic;")
-        self.italic_btn.clicked.connect(self.toggle_italic)
+        self.italic_btn = tool_button("İtalik", "italic", "İtalik (Ctrl+I)", self.toggle_italic, checkable=True)
         tb.addWidget(self.italic_btn)
-
-        self.underline_btn = QPushButton("A")
-        self.underline_btn.setCheckable(True)
-        self.underline_btn.setToolTip("Altı Çizili (Ctrl+U)")
-        self.underline_btn.setStyleSheet("text-decoration: underline;")
-        self.underline_btn.clicked.connect(self.toggle_underline)
+        self.underline_btn = tool_button("Altı çizili", "underline", "Altı Çizili (Ctrl+U)", self.toggle_underline,
+                                         checkable=True)
         tb.addWidget(self.underline_btn)
-
-        color_btn = QPushButton("Renk")
-        color_btn.setToolTip("Yazı Rengi")
-        color_btn.clicked.connect(self.pick_text_color)
-        tb.addWidget(color_btn)
+        tb.addWidget(tool_button("Yazı rengi", "baseline", "Yazı Rengi", self.pick_text_color))
 
         tb.addSeparator()
 
-        for label, align in [
-            ("Sol", Qt.AlignmentFlag.AlignLeft),
-            ("Orta", Qt.AlignmentFlag.AlignCenter),
-            ("Sağ", Qt.AlignmentFlag.AlignRight),
-            ("Yasla", Qt.AlignmentFlag.AlignJustify),
+        for label, icon_name, align in [
+            ("Sola hizala", "align-left", Qt.AlignmentFlag.AlignLeft),
+            ("Ortala", "align-center", Qt.AlignmentFlag.AlignCenter),
+            ("Sağa hizala", "align-right", Qt.AlignmentFlag.AlignRight),
+            ("İki yana yasla", "align-justify", Qt.AlignmentFlag.AlignJustify),
         ]:
-            btn = QPushButton(label)
-            btn.clicked.connect(lambda _=False, a=align: self.editor.setAlignment(a))
-            tb.addWidget(btn)
+            tb.addWidget(tool_button(label, icon_name, label, lambda _=False, a=align: self.editor.setAlignment(a)))
 
         tb.addSeparator()
 
-        bullet_btn = QPushButton("• Liste")
-        bullet_btn.clicked.connect(lambda: self._insert_list(QTextListFormat.Style.ListDisc))
-        tb.addWidget(bullet_btn)
+        tb.addWidget(tool_button("Madde işaretli liste", "list", "Madde İşaretli Liste",
+                                 lambda: self._insert_list(QTextListFormat.Style.ListDisc)))
+        tb.addWidget(tool_button("Numaralı liste", "list-ordered", "Numaralı Liste",
+                                 lambda: self._insert_list(QTextListFormat.Style.ListDecimal)))
+        tb.addWidget(tool_button("Tablo", "table", "Tablo Ekle", self.insert_table))
 
-        num_btn = QPushButton("1. Liste")
-        num_btn.clicked.connect(lambda: self._insert_list(QTextListFormat.Style.ListDecimal))
-        tb.addWidget(num_btn)
+        tb.addSeparator()
 
-        table_btn = QPushButton("+ Tablo")
-        table_btn.clicked.connect(self.insert_table)
-        tb.addWidget(table_btn)
+        tb.addWidget(tool_button("Bul", "search", "Bul / Değiştir (Ctrl+F)", self.open_find_replace))
+        tb.addWidget(tool_button("Geri al", "undo-2", "Geri Al (Ctrl+Z)", lambda: self.editor.undo()))
+        tb.addWidget(tool_button("Yinele", "redo-2", "Yinele (Ctrl+Y)", lambda: self.editor.redo()))
 
-        find_btn = QPushButton("Bul/Değiştir")
-        find_btn.clicked.connect(self.open_find_replace)
-        tb.addWidget(find_btn)
-
-        pdf_btn = QPushButton("PDF Aktar")
-        pdf_btn.setObjectName("primaryBtn")
-        pdf_btn.clicked.connect(self.export_pdf)
-        tb.addWidget(pdf_btn)
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+        tb.addWidget(tool_button("PDF Aktar", "file-down", "Belgeyi PDF olarak dışa aktar", self.export_pdf,
+                                 show_text=True, primary=True))
 
         return tb
 
@@ -327,12 +324,32 @@ class DocumentEditorTab(QWidget):
             self._is_modified = True
             self.modified_changed.emit(True)
 
+    def apply_page_setup(self, filepath: Optional[str]) -> None:
+        """Kâğıt genişliği ve kenar boşluklarını belgedeki sayfa yapısından alır (yoksa A4)."""
+        setup = page_setup(filepath) if filepath else None
+        width, left, right, top = (setup or (794, 96, 96, 96))
+        scroll_w = self.editor.verticalScrollBar().sizeHint().width()
+        self.editor.setMaximumWidth(int(width) + scroll_w + 2)
+        self.editor.setMinimumWidth(360)
+        doc = self.editor.document()
+        doc.setDocumentMargin(0)
+        fmt = doc.rootFrame().frameFormat()
+        fmt.setLeftMargin(left)
+        fmt.setRightMargin(right)
+        fmt.setTopMargin(top)
+        fmt.setBottomMargin(top)
+        doc.rootFrame().setFrameFormat(fmt)
+
     def load_file(self, filepath: str) -> None:
-        html_content = load_docx_to_html(filepath, image_dir=self._image_dir)
+        # Grafik, metin kutusu ve resimler bu oturuma özel adlarla çıkarılır; kayıtta
+        # özgün nesneler geri yazılır (resim olarak değil).
+        self._object_token = new_object_token()
+        html_content = load_docx_to_html(filepath, image_dir=self._image_dir, object_token=self._object_token)
         self._source_path = filepath
         self._lossy_parts = unsupported_parts(filepath)
         self.editor.blockSignals(True)
         self.editor.setHtml(html_content)
+        self.apply_page_setup(filepath)
         self.editor.blockSignals(False)
         self.filepath = filepath
         self._is_modified = False
@@ -363,12 +380,24 @@ class DocumentEditorTab(QWidget):
         if decision == "saveas":
             return self.save_file(force_dialog=True)
         try:
-            save_html_to_docx(self.editor.toHtml(), target, source_path=self._source_path)
+            save_html_to_docx(self.editor.toHtml(), target, source_path=self._source_path,
+                              object_token=self._object_token)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Kaydetme hatası", f"Belge kaydedilemedi:\n{exc}")
             return False
-        self._source_path = target
-        self._lossy_parts = unsupported_parts(target)
+        # Kaydedilen dosyayı yeni temel olarak yeniden yükle (nesne numaraları güncellensin)
+        pos = self.editor.textCursor().position()
+        scroll = self.editor.verticalScrollBar().value()
+        try:
+            self.load_file(target)
+            cur = self.editor.textCursor()
+            cur.setPosition(min(pos, len(self.editor.toPlainText())))
+            self.editor.setTextCursor(cur)
+            self.editor.verticalScrollBar().setValue(scroll)
+        except Exception:  # noqa: BLE001
+            self._source_path = target
+            self._lossy_parts = unsupported_parts(target)
+            self._object_token = None
         self.filepath = target
         self._is_modified = False
         self.modified_changed.emit(False)

@@ -16,6 +16,7 @@ if __name__ == "__main__" and ("--mcp" in sys.argv[1:] or _EXE_NAME.startswith("
     serve_stdio()
     raise SystemExit(0)
 
+from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
@@ -28,10 +29,12 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QStatusBar,
     QTabWidget,
     QToolBar,
     QVBoxLayout,
+    QWidget,
 )
 
 from core.archive_engine import create_zip, extract_archive
@@ -47,10 +50,12 @@ from ui.notes_editor import NotesEditorTab
 from ui.pdf_viewer import PdfViewerTab
 from ui.sheet_editor import SpreadsheetEditorTab
 from ui.slide_editor import SlideEditorTab
+from ui import icons
+from ui.icons import tool_button
 from ui.theme import DARK_THEME, LIGHT_THEME
 
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 
 
 class _AntigravityDialog(QDialog):
@@ -259,40 +264,41 @@ class EfosOfisWindow(QMainWindow):
         top_bar.setMovable(False)
         self.addToolBar(top_bar)
 
-        for label, cb in [
-            ("+ Belge", lambda: self.new_document()),
-            ("+ Tablo", lambda: self.new_spreadsheet()),
-            ("+ Sunu", lambda: self.new_presentation()),
-            ("+ Not", lambda: self.new_note()),
-            ("📕 PDF Aç", self.open_pdf_dialog),
+        top_bar.setIconSize(QSize(18, 18))
+        for label, icon_name, tip, cb in [
+            ("Belge", "file-text", "Yeni Word belgesi (.docx)", lambda: self.new_document()),
+            ("Tablo", "sheet", "Yeni Excel tablosu (.xlsx)", lambda: self.new_spreadsheet()),
+            ("Sunu", "presentation", "Yeni PowerPoint sunusu (.pptx)", lambda: self.new_presentation()),
+            ("Not", "notebook-pen", "Yeni not / Markdown (.md)", lambda: self.new_note()),
         ]:
-            btn = QPushButton(label)
-            btn.clicked.connect(cb)
-            top_bar.addWidget(btn)
+            top_bar.addWidget(tool_button(label, icon_name, tip, cb, show_text=True))
 
         top_bar.addSeparator()
+        top_bar.addWidget(tool_button("Aç", "folder-open", "Dosya aç (Ctrl+O)", self.open_file, show_text=True))
+        top_bar.addWidget(tool_button("PDF Aç", "book-open", "PDF görüntüle ve düzenle", self.open_pdf_dialog,
+                                      show_text=True))
 
-        btn_open = QPushButton("Dosya Aç")
-        btn_open.clicked.connect(self.open_file)
-        top_bar.addWidget(btn_open)
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        top_bar.addWidget(spacer)
 
-        btn_save = QPushButton("Kaydet")
-        btn_save.setObjectName("primaryBtn")
-        btn_save.clicked.connect(lambda: self.save_current(False))
-        top_bar.addWidget(btn_save)
-
-        top_bar.addSeparator()
-
-        btn_ag = QPushButton("⚡ Antigravity MCP")
-        btn_ag.clicked.connect(self.open_antigravity_dialog)
-        top_bar.addWidget(btn_ag)
-
-        self.theme_btn = QPushButton("🌙 Koyu Tema")
-        self.theme_btn.clicked.connect(self.toggle_theme)
+        top_bar.addWidget(tool_button("Antigravity MCP", "plug-zap", "Antigravity'ye bağlan (MCP kurulumu)",
+                                      self.open_antigravity_dialog, show_text=True))
+        self.theme_btn = tool_button("Koyu tema", "moon", "Açık / koyu tema", self.toggle_theme)
         top_bar.addWidget(self.theme_btn)
+        top_bar.addWidget(tool_button("Kaydet", "save", "Kaydet (Ctrl+S)", lambda: self.save_current(False),
+                                      show_text=True, primary=True))
 
     def _register_tab(self, widget) -> None:
         idx = self.tabs.addTab(widget, widget.display_title())
+        kind = {
+            "DocumentEditorTab": "file-text",
+            "SpreadsheetEditorTab": "sheet",
+            "SlideEditorTab": "presentation",
+            "NotesEditorTab": "notebook-pen",
+            "PdfViewerTab": "book-open",
+        }.get(type(widget).__name__, "file-text")
+        self.tabs.setTabIcon(idx, icons.icon(kind, "#2563eb"))
         self.tabs.setCurrentIndex(idx)
         widget.modified_changed.connect(lambda _=False, w=widget: self._refresh_tab_title(w))
         widget.status_message.connect(self.status_bar.showMessage)
@@ -472,7 +478,13 @@ class EfosOfisWindow(QMainWindow):
     def apply_theme(self, dark: bool) -> None:
         self._dark_mode = dark
         QApplication.instance().setStyleSheet(DARK_THEME if dark else LIGHT_THEME)
-        self.theme_btn.setText("☀️ Açık Tema" if dark else "🌙 Koyu Tema")
+        icons.refresh(dark)
+        icons.set_icon(self.theme_btn, "sun" if dark else "moon")
+        self.theme_btn.setToolTip("Açık temaya geç" if dark else "Koyu temaya geç")
+        for i in range(self.tabs.count()):
+            w = self.tabs.widget(i)
+            if isinstance(w, SpreadsheetEditorTab):
+                w._refresh_charts()
 
     def toggle_theme(self) -> None:
         self.apply_theme(not self._dark_mode)

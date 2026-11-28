@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import re
 import datetime as _dt
 import os
 import zipfile
@@ -26,6 +27,7 @@ from openpyxl.cell.cell import MergedCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from core.xlsx_patch import can_patch, patch_save
 from core.formula_engine import (
     format_display_value,
     from_excel_formula,
@@ -167,8 +169,18 @@ def _read_style(cell: Any) -> Tuple[bool, bool, str, str, str]:
     return bold, italic, align, bg_color, fg_color
 
 
+def lossy_parts(sheets: List["SheetData"], source_path: Optional[str]) -> List[str]:
+    """Bu kayıtta kaybolacak parçalar. Sayfa yapısı aynıysa paket yamalanır, kayıp yoktur."""
+    if not source_path or can_patch(sheets, source_path):
+        return []
+    return unsupported_parts(source_path)
+
+
 def unsupported_parts(filepath: str) -> List[str]:
-    """Kaydedilince kaybolacak çalışma kitabı parçalarını Türkçe adlarıyla listeler."""
+    """openpyxl ile yeniden yazılırsa kaybolacak çalışma kitabı parçalarını listeler.
+
+    Not: Sayfa eklenmedikçe/silinmedikçe kayıt paketi yamalar ve bunlar korunur
+    (bkz. ``lossy_parts``)."""
     found: List[str] = []
     try:
         with zipfile.ZipFile(filepath) as zf:
@@ -191,6 +203,68 @@ def unsupported_parts(filepath: str) -> List[str]:
         if "grafik" not in found and "resim" not in found:
             found.append("çizim/şekil")
     return found
+
+
+def sheet_charts(filepath: str) -> Dict[str, List[str]]:
+    """Sayfa adı -> o sayfadaki grafik parçalarının yolları (xl/charts/chartN.xml).
+
+    Ayrı grafik sayfalarındaki (chartsheet) grafikler, verisini aldığı sayfaya eklenir."""
+    from xml.etree import ElementTree as ET
+
+    from core.chart_engine import parse_ref, read_rels
+
+    out: Dict[str, List[str]] = {}
+    try:
+        zf = zipfile.ZipFile(filepath)
+    except (zipfile.BadZipFile, OSError):
+        return out
+    try:
+        ns_s = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+        ns_r = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+        wb = ET.fromstring(zf.read("xl/workbook.xml"))
+        rels = read_rels(zf, "xl/workbook.xml")
+        first_sheet = None
+        pending: List[str] = []
+        for sh in wb.iter(ns_s + "sheet"):
+            name = sh.get("name", "")
+            typ, path = rels.get(sh.get(ns_r + "id", ""), ("", ""))
+            if not path:
+                continue
+            charts: List[str] = []
+            for _rid, (rt, target) in read_rels(zf, path).items():
+                if rt.endswith("/drawing"):
+                    try:
+                        dxml = zf.read(target).decode("utf-8", "ignore")
+                    except KeyError:
+                        continue
+                    drels = read_rels(zf, target)
+                    for m in re.finditer(r'<(?:\w+:)?chart\b[^>]*\b(?:\w+:)?id="([^"]+)"', dxml):
+                        rtype, cpath = drels.get(m.group(1), ("", ""))
+                        if rtype.endswith("/chart"):
+                            charts.append(cpath)
+            if typ.endswith("/worksheet"):
+                first_sheet = first_sheet or name
+                out.setdefault(name, []).extend(charts)
+            else:  # grafik sayfası: verinin geldiği sayfaya bağla
+                pending.extend(charts)
+        for cpath in pending:
+            target_sheet = first_sheet
+            try:
+                txt = zf.read(cpath).decode("utf-8", "ignore")
+                m = re.search(r"<c:f>([^<]+)</c:f>", txt)
+                if m:
+                    parsed = parse_ref(m.group(1).replace("&apos;", "'"))
+                    if parsed and parsed[0] in out:
+                        target_sheet = parsed[0]
+            except KeyError:
+                pass
+            if target_sheet:
+                out.setdefault(target_sheet, []).append(cpath)
+    except (KeyError, ET.ParseError):
+        pass
+    finally:
+        zf.close()
+    return {k: v for k, v in out.items() if v}
 
 
 def load_xlsx(filepath: str) -> List[SheetData]:
@@ -290,6 +364,12 @@ def save_xlsx(
         template = filepath
     if template and not os.path.exists(template):
         template = None
+
+    # Sayfa yapısı aynıysa özgün paketi yamala: grafik, resim, pivot ve diğer
+    # parçalar bayt bayt korunur (openpyxl bunları silerdi).
+    if template and can_patch(sheets, template):
+        patch_save(sheets, template, filepath)
+        return
 
     if template:
         keep_vba = template.lower().endswith(".xlsm")
@@ -436,6 +516,7 @@ __all__ = [
     "save_csv",
     "mark_saved",
     "unsupported_parts",
+    "lossy_parts",
     "value_to_raw",
     "raw_to_value",
 ]

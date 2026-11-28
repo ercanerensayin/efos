@@ -83,7 +83,7 @@ class PdfViewerTab(QWidget):
         return self._is_modified
 
     def display_title(self) -> str:
-        return f"📕 {os.path.basename(self.filepath)}"
+        return f"{os.path.basename(self.filepath)}"
 
     def _build_toolbar(self) -> QToolBar:
         tb = QToolBar()

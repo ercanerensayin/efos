@@ -42,7 +42,7 @@ from core.pptx_engine import SLIDE_THEMES, SlideData, load_pptx, save_pptx
 from core.xlsx_engine import CellData, SheetData, load_csv, load_xlsx, save_csv, save_xlsx
 
 
-SERVER_INFO = {"name": "efos-ofis", "version": "2.2.0"}
+SERVER_INFO = {"name": "efos-ofis", "version": "2.3.0"}
 PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS_SPEC: List[Dict[str, Any]] = [

@@ -1,231 +1,208 @@
-"""MiniOfis modern Açık ve Koyu Windows 11 tarzı QSS temaları."""
+"""EFOS-Ofis açık ve koyu tema (Windows 11 / Fluent esintili, sade ve düz).
 
-LIGHT_THEME = """
-QMainWindow, QWidget {
-    background-color: #f3f5f9;
-    color: #1e293b;
-    font-family: "Segoe UI", "Calibri", sans-serif;
-    font-size: 10pt;
-}
-QMenuBar {
-    background-color: #ffffff;
-    border-bottom: 1px solid #e2e8f0;
-    padding: 3px 6px;
-}
-QMenuBar::item:selected {
-    background-color: #e2e8f0;
-    border-radius: 4px;
-}
-QMenu {
-    background-color: #ffffff;
-    border: 1px solid #cbd5e1;
-    padding: 4px;
-}
-QMenu::item {
-    padding: 6px 24px 6px 12px;
-    border-radius: 4px;
-}
-QMenu::item:selected {
-    background-color: #2563eb;
-    color: #ffffff;
-}
-QToolBar {
-    background-color: #ffffff;
-    border-bottom: 1px solid #e2e8f0;
-    spacing: 4px;
-    padding: 4px 8px;
-}
-QToolButton, QPushButton {
-    background-color: #f8fafc;
-    color: #1e293b;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    padding: 5px 10px;
-}
-QToolButton:hover, QPushButton:hover {
-    background-color: #e2e8f0;
-}
-QToolButton:checked, QPushButton:checked {
-    background-color: #dbeafe;
-    border-color: #2563eb;
-    color: #1d4ed8;
-}
-QPushButton#primaryBtn {
-    background-color: #2563eb;
-    color: #ffffff;
-    border: 1px solid #1d4ed8;
-    font-weight: 600;
-}
-QPushButton#primaryBtn:hover {
-    background-color: #1d4ed8;
-}
-QTabWidget::pane {
-    border: 1px solid #cbd5e1;
-    background-color: #ffffff;
-    border-radius: 6px;
-}
-QTabBar::tab {
-    background-color: #e2e8f0;
-    color: #475569;
-    padding: 8px 16px;
-    margin-right: 2px;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-}
-QTabBar::tab:selected {
-    background-color: #ffffff;
-    color: #0f172a;
-    font-weight: 600;
-    border: 1px solid #cbd5e1;
-    border-bottom: none;
-}
-QLineEdit, QComboBox, QSpinBox, QFontComboBox {
-    background-color: #ffffff;
-    color: #0f172a;
-    border: 1px solid #cbd5e1;
-    border-radius: 5px;
-    padding: 4px 8px;
-}
-QTextEdit {
-    background-color: #ffffff;
-    color: #0f172a;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    padding: 18px 24px;
-}
-QTableWidget {
-    background-color: #ffffff;
-    color: #0f172a;
-    gridline-color: #e2e8f0;
-    selection-background-color: #dbeafe;
-    selection-color: #0f172a;
-    border: 1px solid #cbd5e1;
-}
-QHeaderView::section {
-    background-color: #f1f5f9;
-    color: #334155;
-    padding: 4px;
-    border: 1px solid #cbd5e1;
-    font-weight: 600;
-}
-QStatusBar {
-    background-color: #ffffff;
-    border-top: 1px solid #e2e8f0;
-    color: #475569;
-}
+Renk sistemi: nötr arduvaz gri yüzeyler + tek vurgu rengi (mavi). Araç
+çubuğu düğmeleri çerçevesizdir (yalnızca üzerine gelince belirir); birincil
+eylem (Kaydet, PDF Aktar, Sunumu Başlat) dolgu renkli düğmedir.
 """
 
-DARK_THEME = """
-QMainWindow, QWidget {
-    background-color: #0f172a;
-    color: #e2e8f0;
-    font-family: "Segoe UI", "Calibri", sans-serif;
+_BASE = """
+QMainWindow, QDialog {{ background-color: {window}; }}
+QWidget {{
+    color: {text};
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Calibri", sans-serif;
     font-size: 10pt;
-}
-QMenuBar {
-    background-color: #1e293b;
-    border-bottom: 1px solid #334155;
-    padding: 3px 6px;
-}
-QMenuBar::item:selected {
-    background-color: #334155;
-    border-radius: 4px;
-}
-QMenu {
-    background-color: #1e293b;
-    border: 1px solid #475569;
-    padding: 4px;
-}
-QMenu::item {
-    padding: 6px 24px 6px 12px;
-    border-radius: 4px;
-}
-QMenu::item:selected {
-    background-color: #3b82f6;
-    color: #ffffff;
-}
-QToolBar {
-    background-color: #1e293b;
-    border-bottom: 1px solid #334155;
-    spacing: 4px;
-    padding: 4px 8px;
-}
-QToolButton, QPushButton {
-    background-color: #1e293b;
-    color: #e2e8f0;
-    border: 1px solid #475569;
+}}
+QMenuBar {{
+    background-color: {surface};
+    border-bottom: 1px solid {border};
+    padding: 2px 6px;
+}}
+QMenuBar::item {{ padding: 5px 10px; border-radius: 5px; background: transparent; }}
+QMenuBar::item:selected {{ background-color: {hover}; }}
+QMenu {{
+    background-color: {surface};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 5px;
+}}
+QMenu::item {{ padding: 7px 26px 7px 12px; border-radius: 5px; }}
+QMenu::item:selected {{ background-color: {accent}; color: #ffffff; }}
+QMenu::separator {{ height: 1px; background: {border}; margin: 4px 8px; }}
+
+QToolBar {{
+    background-color: {surface};
+    border: none;
+    border-bottom: 1px solid {border};
+    spacing: 2px;
+    padding: 5px 8px;
+}}
+QToolBar::separator {{ width: 1px; background: {border}; margin: 4px 7px; }}
+QToolButton {{
+    background: transparent;
+    color: {text};
+    border: 1px solid transparent;
     border-radius: 6px;
-    padding: 5px 10px;
-}
-QToolButton:hover, QPushButton:hover {
-    background-color: #334155;
-}
-QToolButton:checked, QPushButton:checked {
-    background-color: #1d4ed8;
-    border-color: #60a5fa;
+    padding: 5px 7px;
+}}
+QToolButton:hover {{ background-color: {hover}; border-color: {border}; }}
+QToolButton:pressed {{ background-color: {pressed}; }}
+QToolButton:checked {{ background-color: {accent}; border-color: {accent}; color: #ffffff; }}
+QToolButton#primaryBtn {{
+    background-color: {accent};
+    border: 1px solid {accent};
     color: #ffffff;
-}
-QPushButton#primaryBtn {
-    background-color: #2563eb;
-    color: #ffffff;
-    border: 1px solid #3b82f6;
     font-weight: 600;
-}
-QPushButton#primaryBtn:hover {
-    background-color: #3b82f6;
-}
-QTabWidget::pane {
-    border: 1px solid #334155;
-    background-color: #1e293b;
+    padding: 5px 12px;
+}}
+QToolButton#primaryBtn:hover {{ background-color: {accent_hover}; }}
+
+QPushButton {{
+    background-color: {surface};
+    color: {text};
+    border: 1px solid {border_strong};
     border-radius: 6px;
-}
-QTabBar::tab {
-    background-color: #0f172a;
-    color: #94a3b8;
+    padding: 6px 12px;
+}}
+QPushButton:hover {{ background-color: {hover}; }}
+QPushButton:checked {{ background-color: {accent}; border-color: {accent}; color: #ffffff; }}
+QPushButton#primaryBtn {{
+    background-color: {accent};
+    color: #ffffff;
+    border: 1px solid {accent};
+    font-weight: 600;
+}}
+QPushButton#primaryBtn:hover {{ background-color: {accent_hover}; }}
+
+QTabWidget::pane {{
+    border: 1px solid {border};
+    background-color: {surface};
+    border-radius: 8px;
+    top: -1px;
+}}
+QTabBar::tab {{
+    background-color: transparent;
+    color: {muted};
     padding: 8px 16px;
     margin-right: 2px;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-}
-QTabBar::tab:selected {
-    background-color: #1e293b;
-    color: #f8fafc;
+    border: 1px solid transparent;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+}}
+QTabBar::tab:hover {{ color: {text}; background-color: {hover}; }}
+QTabBar::tab:selected {{
+    background-color: {surface};
+    color: {text};
     font-weight: 600;
-    border: 1px solid #334155;
-    border-bottom: none;
-}
-QLineEdit, QComboBox, QSpinBox, QFontComboBox {
-    background-color: #0f172a;
-    color: #f8fafc;
-    border: 1px solid #475569;
-    border-radius: 5px;
-    padding: 4px 8px;
-}
-QTextEdit {
-    background-color: #1e293b;
-    color: #f8fafc;
-    border: 1px solid #334155;
+    border: 1px solid {border};
+    border-bottom: 2px solid {accent};
+}}
+QTabBar::tab:bottom {{
+    border-top-left-radius: 0; border-top-right-radius: 0;
+    border-bottom-left-radius: 7px; border-bottom-right-radius: 7px;
+}}
+QTabBar::tab:bottom:selected {{ border-bottom: 1px solid {border}; border-top: 2px solid {accent}; }}
+
+QLineEdit, QComboBox, QSpinBox, QFontComboBox {{
+    background-color: {input};
+    color: {text};
+    border: 1px solid {border_strong};
     border-radius: 6px;
-    padding: 18px 24px;
-}
-QTableWidget {
-    background-color: #1e293b;
-    color: #f8fafc;
-    gridline-color: #334155;
-    selection-background-color: #1d4ed8;
-    selection-color: #ffffff;
-    border: 1px solid #334155;
-}
-QHeaderView::section {
-    background-color: #0f172a;
-    color: #cbd5e1;
-    padding: 4px;
-    border: 1px solid #334155;
+    padding: 4px 8px;
+    selection-background-color: {accent};
+}}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {accent}; }}
+QComboBox::drop-down {{ border: none; width: 18px; }}
+QComboBox QAbstractItemView {{
+    background-color: {surface}; border: 1px solid {border}; selection-background-color: {accent};
+}}
+
+QTextEdit, QPlainTextEdit {{
+    background-color: {input};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 6px;
+    padding: 6px 8px;
+    selection-background-color: {accent};
+}}
+
+/* Belge: gri masa üzerinde A4 kâğıt */
+QWidget#docCanvas {{ background-color: {canvas}; }}
+QTextEdit#paper {{
+    background-color: {paper};
+    color: {paper_text};
+    border: 1px solid {paper_border};
+    border-radius: 2px;
+    padding: 0px;
+}}
+
+QTableWidget, QTableView {{
+    background-color: {input};
+    alternate-background-color: {alt_row};
+    color: {text};
+    gridline-color: {grid};
+    selection-background-color: {selection};
+    selection-color: {text};
+    border: 1px solid {border};
+    border-radius: 4px;
+}}
+QTableView::item:focus {{ border: 2px solid {accent}; }}
+QHeaderView::section {{
+    background-color: {header};
+    color: {muted};
+    padding: 4px 6px;
+    border: none;
+    border-right: 1px solid {grid};
+    border-bottom: 1px solid {grid};
     font-weight: 600;
-}
-QStatusBar {
-    background-color: #1e293b;
-    border-top: 1px solid #334155;
-    color: #94a3b8;
-}
+}}
+QHeaderView::section:checked {{ background-color: {header_active}; color: {accent}; }}
+QTableCornerButton::section {{ background-color: {header}; border: none; border-bottom: 1px solid {grid}; }}
+
+QListWidget {{
+    background-color: {surface};
+    border: 1px solid {border};
+    border-radius: 6px;
+    padding: 4px;
+}}
+QListWidget#slideList {{ background-color: {canvas}; }}
+QListWidget#slideList::item {{ color: {muted}; border-radius: 6px; padding: 4px; }}
+QListWidget#slideList::item:selected {{ background-color: {selection}; color: {text}; border: 2px solid {accent}; }}
+
+QLabel#panelHeader {{ font-weight: 600; color: {text}; padding: 4px 2px; }}
+QLabel#mutedLabel {{ color: {muted}; font-size: 9pt; }}
+QLabel#chartCard {{ background-color: {paper}; border: 1px solid {border}; border-radius: 8px; padding: 6px; }}
+
+QScrollBar:vertical {{ background: transparent; width: 11px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {scroll}; border-radius: 4px; min-height: 28px; }}
+QScrollBar::handle:vertical:hover {{ background: {muted}; }}
+QScrollBar:horizontal {{ background: transparent; height: 11px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: {scroll}; border-radius: 4px; min-width: 28px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+
+QSplitter::handle {{ background-color: transparent; }}
+QSplitter::handle:hover {{ background-color: {border}; }}
+QStatusBar {{ background-color: {surface}; border-top: 1px solid {border}; color: {muted}; }}
+QToolTip {{ background-color: {tooltip}; color: #ffffff; border: none; padding: 5px 8px; border-radius: 5px; }}
 """
+
+_LIGHT = dict(
+    window="#f3f5f9", surface="#ffffff", input="#ffffff", canvas="#e9edf3", paper="#ffffff",
+    paper_text="#111827", paper_border="#d6dbe3", text="#1e293b", muted="#64748b", border="#e2e8f0",
+    border_strong="#cbd5e1", hover="#eef2f7", pressed="#e2e8f0", accent="#2563eb", accent_hover="#1d4ed8",
+    selection="#dbeafe", grid="#e5e9f0", header="#f8fafc", header_active="#e0e7ff", alt_row="#f8fafc",
+    scroll="#cbd5e1", tooltip="#1e293b",
+)
+_DARK = dict(
+    window="#0f172a", surface="#162033", input="#1b2638", canvas="#0b1220", paper="#1f2937",
+    paper_text="#f1f5f9", paper_border="#334155", text="#e2e8f0", muted="#94a3b8", border="#263247",
+    border_strong="#334155", hover="#223049", pressed="#2b3a55", accent="#3b82f6", accent_hover="#2563eb",
+    selection="#1e3a8a", grid="#283548", header="#131d2e", header_active="#1e3a8a", alt_row="#182335",
+    scroll="#334155", tooltip="#334155",
+)
+
+LIGHT_THEME = _BASE.format(**_LIGHT)
+DARK_THEME = _BASE.format(**_DARK)
+PALETTES = {"light": _LIGHT, "dark": _DARK}
+
+__all__ = ["LIGHT_THEME", "DARK_THEME", "PALETTES"]

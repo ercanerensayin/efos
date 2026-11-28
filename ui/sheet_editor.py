@@ -5,18 +5,21 @@ from __future__ import annotations
 import os
 from typing import Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QFont, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QColorDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -40,9 +43,10 @@ from core.xlsx_engine import (
     load_xlsx,
     mark_saved,
     save_csv,
+    lossy_parts,
     save_xlsx,
-    unsupported_parts,
 )
+from ui.icons import tool_button
 from ui.save_guard import confirm_lossy_overwrite
 
 
@@ -61,6 +65,11 @@ class _SingleSheetView(QTableWidget):
         self._updating = False
 
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.horizontalHeader().setHighlightSections(True)
+        self.verticalHeader().setHighlightSections(True)
+        self.verticalHeader().setDefaultSectionSize(26)
+        self.horizontalHeader().setDefaultSectionSize(96)
+        self.verticalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self._refresh_headers()
         self.engine = FormulaEngine(
             self._get_raw_value, lambda: (self.rowCount(), self.columnCount())
@@ -228,6 +237,74 @@ class _SingleSheetView(QTableWidget):
         )
 
 
+class _ChartPanel(QWidget):
+    """Sayfadaki grafikleri canlı veriyle gösteren yan panel (salt okunur)."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("chartPanel")
+        self._models: List[object] = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 0, 0, 0)
+        lay.setSpacing(6)
+        self.header = QLabel("Grafikler")
+        self.header.setObjectName("panelHeader")
+        lay.addWidget(self.header)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.inner = QWidget()
+        self.inner_lay = QVBoxLayout(self.inner)
+        self.inner_lay.setContentsMargins(0, 0, 6, 0)
+        self.inner_lay.setSpacing(10)
+        self.scroll.setWidget(self.inner)
+        lay.addWidget(self.scroll, 1)
+        note = QLabel("Grafikler dosyada korunur; tablodaki değişiklikler anında yansır.")
+        note.setObjectName("mutedLabel")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._render)
+
+    def set_models(self, models: List[object]) -> None:
+        self._models = models
+        self.header.setText(f"Grafikler ({len(models)})")
+        self._render()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._timer.start(120)
+
+    def _render(self) -> None:
+        from core.chart_engine import render_chart
+
+        while self.inner_lay.count():
+            it = self.inner_lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        sb = self.scroll.verticalScrollBar().sizeHint().width()
+        width = max(200, self.scroll.viewport().width() - sb - 10)
+        height = int(width * 0.62)
+        dpr = self.devicePixelRatioF() or 1.0
+        from ui.icons import is_dark
+
+        for model in self._models:
+            img = render_chart(model, int(width * dpr), int(height * dpr), dark=is_dark(), scale=dpr)
+            pm = QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(dpr)
+            lbl = QLabel()
+            lbl.setObjectName("chartCard")
+            lbl.setPixmap(pm)
+            lbl.setToolTip(f"{getattr(model, 'title', '') or 'Grafik'} — {model.type_label()}")
+            self.inner_lay.addWidget(lbl)
+        self.inner_lay.addStretch(1)
+
+
 class SpreadsheetEditorTab(QWidget):
     """Çoklu sayfa destekli .xlsx / .csv çalışma kitabı sekmesi."""
 
@@ -253,7 +330,23 @@ class SpreadsheetEditorTab(QWidget):
         self.sheet_tabs.setTabPosition(QTabWidget.TabPosition.South)
         self.sheet_tabs.setTabsClosable(True)
         self.sheet_tabs.tabCloseRequested.connect(self._close_sheet)
-        layout.addWidget(self.sheet_tabs, 1)
+        self.sheet_tabs.currentChanged.connect(lambda _i: self._refresh_charts())
+
+        # Grafik paneli (dosyadaki grafikler, canlı veriyle)
+        self._chart_xml: Dict[str, bytes] = {}
+        self._sheet_chart_paths: Dict[str, List[str]] = {}
+        self._accents: List[str] = []
+        self.chart_panel = _ChartPanel()
+        self.chart_panel.setVisible(False)
+        self._chart_timer = QTimer(self)
+        self._chart_timer.setSingleShot(True)
+        self._chart_timer.timeout.connect(self._refresh_charts)
+        self._split = QSplitter(Qt.Orientation.Horizontal)
+        self._split.addWidget(self.sheet_tabs)
+        self._split.addWidget(self.chart_panel)
+        self._split.setStretchFactor(0, 3)
+        self._split.setStretchFactor(1, 2)
+        layout.addWidget(self._split, 1)
 
         footer = QHBoxLayout()
         self.summary_label = QLabel("Hazır")
@@ -272,7 +365,7 @@ class SpreadsheetEditorTab(QWidget):
 
     def display_title(self) -> str:
         base = os.path.basename(self.filepath) if self.filepath else "Yeni Tablo.xlsx"
-        return f"📊 {base}{'*' if self._is_modified else ''}"
+        return f"{base}{'*' if self._is_modified else ''}"
 
     def _current_sheet(self) -> Optional[_SingleSheetView]:
         w = self.sheet_tabs.currentWidget()
@@ -282,55 +375,32 @@ class SpreadsheetEditorTab(QWidget):
         tb = QToolBar()
         tb.setMovable(False)
 
-        bold_btn = QPushButton("K")
-        bold_btn.setStyleSheet("font-weight: bold;")
-        bold_btn.setToolTip("Seçili Hücreleri Kalın Yap")
-        bold_btn.clicked.connect(lambda: self._style_sel(toggle_bold=True))
-        tb.addWidget(bold_btn)
-
-        italic_btn = QPushButton("İ")
-        italic_btn.setStyleSheet("font-style: italic;")
-        italic_btn.setToolTip("Seçili Hücreleri İtalik Yap")
-        italic_btn.clicked.connect(lambda: self._style_sel(toggle_italic=True))
-        tb.addWidget(italic_btn)
-
+        tb.addWidget(tool_button("Kalın", "bold", "Seçili hücreleri kalın yap",
+                                 lambda: self._style_sel(toggle_bold=True)))
+        tb.addWidget(tool_button("İtalik", "italic", "Seçili hücreleri italik yap",
+                                 lambda: self._style_sel(toggle_italic=True)))
         tb.addSeparator()
-
-        for label, align in [("Sol", "left"), ("Orta", "center"), ("Sağ", "right")]:
-            btn = QPushButton(label)
-            btn.clicked.connect(lambda _=False, a=align: self._style_sel(align=a))
-            tb.addWidget(btn)
-
-        bg_btn = QPushButton("Dolgu")
-        bg_btn.clicked.connect(self._pick_bg_color)
-        tb.addWidget(bg_btn)
-
-        fg_btn = QPushButton("Yazı Rengi")
-        fg_btn.clicked.connect(self._pick_fg_color)
-        tb.addWidget(fg_btn)
-
+        for label, icon_name, align in [("Sola hizala", "align-left", "left"), ("Ortala", "align-center", "center"),
+                                        ("Sağa hizala", "align-right", "right")]:
+            tb.addWidget(tool_button(label, icon_name, label, lambda _=False, a=align: self._style_sel(align=a)))
+        tb.addWidget(tool_button("Dolgu rengi", "paint-bucket", "Hücre dolgu rengi", self._pick_bg_color))
+        tb.addWidget(tool_button("Yazı rengi", "baseline", "Hücre yazı rengi", self._pick_fg_color))
         tb.addSeparator()
-
-        sum_btn = QPushButton("Σ Otomatik Toplam")
-        sum_btn.setToolTip("Seçili hücrenin üstündeki sayıları TOPLA formülüyle toplar")
-        sum_btn.clicked.connect(self._auto_sum)
-        tb.addWidget(sum_btn)
-
-        add_row_btn = QPushButton("+ Satır")
-        add_row_btn.clicked.connect(lambda: self._current_sheet() and self._current_sheet().add_row())
-        tb.addWidget(add_row_btn)
-
-        add_col_btn = QPushButton("+ Sütun")
-        add_col_btn.clicked.connect(lambda: self._current_sheet() and self._current_sheet().add_column())
-        tb.addWidget(add_col_btn)
-
-        add_sheet_btn = QPushButton("+ Sayfa")
-        add_sheet_btn.clicked.connect(self._new_sheet_dialog)
-        tb.addWidget(add_sheet_btn)
-
-        csv_btn = QPushButton("CSV Aktar")
-        csv_btn.clicked.connect(self.export_csv)
-        tb.addWidget(csv_btn)
+        tb.addWidget(tool_button("Otomatik Toplam", "sigma", "Seçili hücrenin üstündeki sayıları TOPLA ile toplar",
+                                 self._auto_sum, show_text=True))
+        tb.addSeparator()
+        tb.addWidget(tool_button("Satır ekle", "between-horizontal-end", "Sona satır ekle",
+                                 lambda: self._current_sheet() and self._current_sheet().add_row()))
+        tb.addWidget(tool_button("Sütun ekle", "between-vertical-end", "Sona sütun ekle",
+                                 lambda: self._current_sheet() and self._current_sheet().add_column()))
+        tb.addWidget(tool_button("Yeni sayfa", "file-plus", "Yeni çalışma sayfası", self._new_sheet_dialog))
+        tb.addWidget(tool_button("CSV aktar", "download", "Aktif sayfayı CSV olarak dışa aktar", self.export_csv))
+        tb.addSeparator()
+        self.chart_toggle = tool_button("Grafikler", "chart-column", "Sayfadaki grafikleri göster/gizle",
+                                        checkable=True, show_text=True)
+        self.chart_toggle.setChecked(True)
+        self.chart_toggle.toggled.connect(lambda _on: self._refresh_charts())
+        tb.addWidget(self.chart_toggle)
 
         return tb
 
@@ -364,10 +434,67 @@ class SpreadsheetEditorTab(QWidget):
     def _add_sheet_widget(self, sheet: SheetData) -> _SingleSheetView:
         view = _SingleSheetView(sheet, self)
         view.data_changed.connect(self._mark_modified)
+        view.data_changed.connect(lambda: self._chart_timer.start(300))
         view.selection_summary.connect(self.summary_label.setText)
         view.active_cell_changed.connect(self._on_active_cell)
         self.sheet_tabs.addTab(view, sheet.name)
         return view
+
+    def _load_chart_parts(self, filepath: str) -> None:
+        import zipfile
+
+        from core.chart_engine import theme_accents_from_zip
+        from core.xlsx_engine import sheet_charts
+
+        self._chart_xml.clear()
+        self._sheet_chart_paths = {}
+        self._accents = []
+        if not filepath.lower().endswith((".xlsx", ".xlsm")):
+            return
+        try:
+            self._sheet_chart_paths = sheet_charts(filepath)
+            with zipfile.ZipFile(filepath) as zf:
+                self._accents = theme_accents_from_zip(zf)
+                for paths in self._sheet_chart_paths.values():
+                    for pth in paths:
+                        self._chart_xml[pth] = zf.read(pth)
+        except Exception:  # noqa: BLE001
+            self._sheet_chart_paths = {}
+
+    def _live_value(self, sheet_name: str, row: int, col: int):
+        target = None
+        low = sheet_name.lower()
+        for idx in range(self.sheet_tabs.count()):
+            w = self.sheet_tabs.widget(idx)
+            if isinstance(w, _SingleSheetView) and (
+                (w.source_title or "").lower() == low or w.sheet_name.lower() == low
+            ):
+                target = w
+                break
+        if target is None:
+            return None
+        r, c = row - 1, col - 1
+        raw = target._get_raw_value(r, c)
+        if not raw:
+            return None
+        if raw.startswith("="):
+            val = target.engine.evaluate_cell(r, c)
+            return None if isinstance(val, str) and val.startswith("#") else val
+        return literal_value(raw)
+
+    def _refresh_charts(self) -> None:
+        sheet = self._current_sheet()
+        paths = self._sheet_chart_paths.get(sheet.source_title, []) if sheet else []
+        if not paths:
+            self.chart_panel.setVisible(False)
+            return
+        from core.chart_engine import cell_resolver, parse_chart_xml
+
+        resolver = cell_resolver(self._live_value, prefer=True)
+        models = [parse_chart_xml(self._chart_xml[p], accents=self._accents, resolver=resolver)
+                  for p in paths if p in self._chart_xml]
+        self.chart_panel.setVisible(self.chart_toggle.isChecked())
+        self.chart_panel.set_models(models)
 
     def _on_active_cell(self, row: int, col: int, raw: str) -> None:
         self.coord_label.setText(format_cell_coord(row, col))
@@ -440,9 +567,11 @@ class SpreadsheetEditorTab(QWidget):
         ext = os.path.splitext(filepath)[1].lower()
         sheets = load_csv(filepath) if ext == ".csv" else load_xlsx(filepath)
         self._source_path = filepath if ext in (".xlsx", ".xlsm") else None
-        self._lossy_parts = unsupported_parts(filepath) if self._source_path else []
+        self._lossy_parts = []
+        self._load_chart_parts(filepath)
         for sh in sheets:
             self._add_sheet_widget(sh)
+        self._refresh_charts()
         self.filepath = filepath
         self._is_modified = False
         self.modified_changed.emit(False)
@@ -476,6 +605,8 @@ class SpreadsheetEditorTab(QWidget):
                 active = self._current_sheet()
                 save_csv(active.to_sheet_data() if active else all_sheets[0], target)
             else:
+                # Sayfa eklenip silinmediyse paket yamalanır ve hiçbir parça kaybolmaz
+                self._lossy_parts = lossy_parts(all_sheets, self._source_path) if self._source_path else []
                 decision = confirm_lossy_overwrite(self, target, self._source_path, self._lossy_parts)
                 if decision == "cancel":
                     return False
@@ -488,7 +619,9 @@ class SpreadsheetEditorTab(QWidget):
                     if isinstance(w, _SingleSheetView):
                         w.source_title = w.sheet_name[:31]
                 self._source_path = target
-                self._lossy_parts = unsupported_parts(target)
+                self._lossy_parts = []
+                self._load_chart_parts(target)
+                self._refresh_charts()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Kaydetme hatası", f"Tablo kaydedilemedi:\n{exc}")
             return False

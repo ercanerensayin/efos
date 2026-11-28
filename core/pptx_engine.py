@@ -53,6 +53,39 @@ SLIDE_THEMES: Dict[str, Dict[str, str]] = {
 
 
 @dataclass
+class ParaView:
+    text: str
+    size_pt: float = 18.0
+    bold: bool = False
+    italic: bool = False
+    color: str = ""  # "#RRGGBB" ya da "" (tema metin rengi)
+    align: str = "l"  # l, ctr, r, just
+    level: int = 0
+    bullet: bool = False
+
+
+@dataclass
+class ShapeView:
+    """Slayttaki bir şeklin çizim bilgisi (konumlar slayt boyutuna oranlı, 0..1)."""
+
+    kind: str  # text, picture, chart, table, shape
+    x: float
+    y: float
+    w: float
+    h: float
+    paragraphs: List[ParaView] = field(default_factory=list)
+    fill: str = ""
+    line: str = ""
+    geom: str = "rect"
+    anchor: str = "t"  # t, ctr, b
+    image_path: str = ""
+    chart: Any = None
+    table: List[List[str]] = field(default_factory=list)
+    role: str = ""  # "title", "body0", "body1" (düzenlenen metin buraya çizilir)
+    rotation: float = 0.0
+
+
+@dataclass
 class SlideData:
     title: str = "Yeni Slayt"
     body: str = ""
@@ -68,6 +101,10 @@ class SlideData:
     title_shape_id: int = -1
     body_shape_ids: List[int] = field(default_factory=list)
     orig_state: Optional[Tuple[Any, ...]] = None
+    # Dosyadaki görünümü çizmek için şekiller (yalnızca okunur; kaydı etkilemez)
+    shapes: List[ShapeView] = field(default_factory=list)
+    aspect: float = 16 / 9
+    slide_h_pt: float = 540.0
 
     def state(self) -> Tuple[Any, ...]:
         return (
@@ -125,9 +162,287 @@ def _is_footer_like(shape, slide_height: int) -> bool:
     return txt.isdigit() and len(txt) <= 3 and top > slide_height * 0.85
 
 
-def load_pptx(filepath: str) -> List[SlideData]:
-    """Bir .pptx dosyasındaki tüm slaytları düzenlenebilir SlideData listesine yükler."""
+# ---------------------------------------------------------------------------
+# Görünüm için şekil okuma (salt okunur)
+# ---------------------------------------------------------------------------
+
+def _shape_color(fmt_owner, attr: str = "fill") -> str:
+    """Şeklin dolgu/çizgi rengini '#RRGGBB' olarak (tema rengi dahil, yaklaşık)."""
+    try:
+        if attr == "fill":
+            fill = fmt_owner.fill
+        else:
+            fill = fmt_owner.line.fill
+        if fill.type is None or int(fill.type) != 1:  # MSO_FILL.SOLID
+            return ""
+        el = fill._xPr.find(qn("a:solidFill")) if hasattr(fill, "_xPr") else None
+        color = fill.fore_color
+        try:
+            return f"#{color.rgb}"
+        except AttributeError:
+            pass
+        return _theme_color_hex(el)
+    except Exception:
+        return ""
+
+
+_THEME_FALLBACK = {"accent1": "4472C4", "accent2": "ED7D31", "accent3": "A5A5A5", "accent4": "FFC000",
+                   "accent5": "5B9BD5", "accent6": "70AD47", "tx1": "000000", "dk1": "000000",
+                   "bg1": "FFFFFF", "lt1": "FFFFFF", "tx2": "44546A", "dk2": "44546A", "bg2": "E7E6E6",
+                   "lt2": "E7E6E6"}
+
+
+def _theme_color_hex(el, theme: Optional[Dict[str, str]] = None) -> str:
+    if el is None:
+        return ""
+    from core.chart_engine import _apply_lum
+
+    for child in el.iter():
+        tag = child.tag.split("}")[-1]
+        if tag == "srgbClr" and child.get("val"):
+            return "#" + _apply_lum(child.get("val").upper(), child)
+        if tag == "schemeClr" and child.get("val"):
+            base = (theme or {}).get(child.get("val")) or _THEME_FALLBACK.get(child.get("val"))
+            if base:
+                return "#" + _apply_lum(base, child)
+    return ""
+
+
+def _theme_map(prs) -> Dict[str, str]:
+    try:
+        master = prs.slide_masters[0]
+        for rel in master.part.rels.values():
+            if rel.reltype.endswith("/theme"):
+                from xml.etree import ElementTree as ET
+
+                root = ET.fromstring(rel.target_part.blob)
+                ns = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+                scheme = root.find(".//" + ns + "clrScheme")
+                out: Dict[str, str] = {}
+                if scheme is None:
+                    return out
+                for child in scheme:
+                    name = child.tag.split("}")[-1]
+                    srgb = child.find(ns + "srgbClr")
+                    sysc = child.find(ns + "sysClr")
+                    val = srgb.get("val") if srgb is not None else (sysc.get("lastClr") if sysc is not None else None)
+                    if val:
+                        out[name] = val.upper()
+                for a, b in (("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")):
+                    if b in out:
+                        out[a] = out[b]
+                return out
+    except Exception:
+        pass
+    return {}
+
+
+def _para_views(text_frame, default_size: float, theme: Dict[str, str]) -> List[ParaView]:
+    out: List[ParaView] = []
+    for para in text_frame.paragraphs:
+        text = "".join(r.text for r in para.runs) if para.runs else para.text
+        size = None
+        bold = bool(para.font.bold)
+        italic = bool(para.font.italic)
+        color = ""
+        for r in para.runs:
+            if r.font.size is not None and size is None:
+                size = r.font.size.pt
+            if r.font.bold:
+                bold = True
+            if r.font.italic:
+                italic = True
+            if not color:
+                rpr = r._r.find(qn("a:rPr"))
+                fill = rpr.find(qn("a:solidFill")) if rpr is not None else None
+                color = _theme_color_hex(fill, theme)
+        if size is None and para.font.size is not None:
+            size = para.font.size.pt
+        if size is None:
+            end = para._p.find(qn("a:endParaRPr"))
+            if end is not None and end.get("sz"):
+                try:
+                    size = int(end.get("sz")) / 100.0
+                except ValueError:
+                    size = None
+        align = "l"
+        ppr = para._p.find(qn("a:pPr"))
+        if ppr is not None and ppr.get("algn"):
+            align = ppr.get("algn")
+        bullet = ppr is not None and ppr.find(qn("a:buChar")) is not None
+        out.append(ParaView(text=text, size_pt=size or default_size, bold=bold, italic=italic, color=color,
+                            align=align, level=para.level or 0, bullet=bullet))
+    # Metin kutusu otomatik küçültme (normAutofit fontScale)
+    body_pr = text_frame._txBody.find(qn("a:bodyPr"))
+    if body_pr is not None:
+        na = body_pr.find(qn("a:normAutofit"))
+        if na is not None and na.get("fontScale"):
+            try:
+                f = int(na.get("fontScale")) / 100000.0
+                for pv in out:
+                    pv.size_pt *= f
+            except ValueError:
+                pass
+    return out
+
+
+def _anchor_of(text_frame) -> str:
+    body_pr = text_frame._txBody.find(qn("a:bodyPr"))
+    if body_pr is not None and body_pr.get("anchor"):
+        return body_pr.get("anchor")
+    return "t"
+
+
+def _collect_shape_views(shapes, sw: float, sh: float, ctx: Dict[str, Any], out: List[ShapeView],
+                         transform=None, placeholders: bool = True) -> None:
+    from core.chart_engine import load_chart_from_package
+
+    theme = ctx["theme"]
+    for shape in shapes:
+        try:
+            is_ph = shape.is_placeholder
+        except Exception:
+            is_ph = False
+        if is_ph and not placeholders:
+            continue
+        try:
+            left, top, width, height = shape.left, shape.top, shape.width, shape.height
+        except Exception:
+            continue
+        if left is None or top is None or width is None or height is None:
+            continue
+        x, y, w, h = float(left), float(top), float(width), float(height)
+        if transform is not None:
+            x, y, w, h = transform(x, y, w, h)
+        view = ShapeView(kind="shape", x=x / sw, y=y / sh, w=w / sw, h=h / sh)
+        try:
+            view.rotation = float(shape.rotation or 0.0)
+        except Exception:
+            pass
+        st = shape.shape_type
+        st_val = int(st) if st is not None else -1
+        if st_val == 6:  # grup: çocuk koordinatlarını gruba eşle
+            grp = shape._element.find(qn("p:grpSpPr"))
+            xfrm = grp.find(qn("a:xfrm")) if grp is not None else None
+            if xfrm is not None and xfrm.find(qn("a:chOff")) is not None:
+                ch_off = xfrm.find(qn("a:chOff"))
+                ch_ext = xfrm.find(qn("a:chExt"))
+                cx0, cy0 = float(ch_off.get("x")), float(ch_off.get("y"))
+                cw, chh = float(ch_ext.get("cx")) or 1.0, float(ch_ext.get("cy")) or 1.0
+                gx, gy, gw, gh = x, y, w, h
+
+                def tf(a, b, c, d, _gx=gx, _gy=gy, _gw=gw, _gh=gh, _cx0=cx0, _cy0=cy0, _cw=cw, _ch=chh):
+                    sx, sy = _gw / _cw, _gh / _ch
+                    return _gx + (a - _cx0) * sx, _gy + (b - _cy0) * sy, c * sx, d * sy
+
+                _collect_shape_views(shape.shapes, sw, sh, ctx, out, transform=tf)
+            continue
+        if getattr(shape, "has_chart", False) and shape.has_chart:
+            view.kind = "chart"
+            try:
+                path = str(shape.chart.part.partname).lstrip("/")
+                view.chart = load_chart_from_package(ctx["zip"], path, accents=ctx.get("accents"))
+            except Exception:
+                view.chart = None
+            out.append(view)
+            continue
+        if getattr(shape, "has_table", False) and shape.has_table:
+            view.kind = "table"
+            try:
+                view.table = [[cell.text for cell in row.cells] for row in shape.table.rows]
+            except Exception:
+                view.table = []
+            out.append(view)
+            continue
+        if st_val == 13 or shape.__class__.__name__ == "Picture" or (
+            is_ph and getattr(shape, "image", None) is not None and shape._element.tag == qn("p:pic")
+        ):
+            try:
+                img = shape.image
+                ctx["n"] += 1
+                path = os.path.join(ctx["dir"], f"slayt_resim_{ctx['n']}.{img.ext}")
+                with open(path, "wb") as f:
+                    f.write(img.blob)
+                view.kind = "picture"
+                view.image_path = path
+                out.append(view)
+            except Exception:
+                pass
+            continue
+        # Otomatik şekil / metin kutusu / yer tutucu
+        view.fill = _shape_color(shape, "fill") if hasattr(shape, "fill") else ""
+        try:
+            view.line = _shape_color(shape, "line") if hasattr(shape, "line") else ""
+        except Exception:
+            view.line = ""
+        geom = shape._element.find(".//" + qn("a:prstGeom"))
+        if geom is not None and geom.get("prst"):
+            view.geom = geom.get("prst")
+        if getattr(shape, "has_text_frame", False) and shape.has_text_frame:
+            default_size = 18.0
+            if is_ph:
+                try:
+                    ptype = shape.placeholder_format.type
+                    name = str(ptype).split(".")[-1].split(" ")[0].lower()
+                    default_size = {"title": 40.0, "center_title": 44.0, "subtitle": 24.0}.get(name, 24.0)
+                except Exception:
+                    default_size = 24.0
+            view.paragraphs = _para_views(shape.text_frame, default_size, theme)
+            view.anchor = _anchor_of(shape.text_frame)
+            if is_ph and not shape.text_frame.text.strip() and not placeholders:
+                continue
+            view.kind = "text"
+            try:
+                view.role = ctx["roles"].get(shape.shape_id, "")
+            except Exception:
+                view.role = ""
+        if view.kind == "shape" and not view.fill and not view.line and not view.paragraphs:
+            continue
+        if is_ph and view.kind == "text" and not any(pv.text.strip() for pv in view.paragraphs) and not view.role:
+            continue  # boş yer tutucu (PowerPoint'te düzenleme ipucu)
+        out.append(view)
+
+
+def slide_shape_views(prs, slide, zf, image_dir: str, roles: Dict[int, str], counter: List[int]) -> List[ShapeView]:
+    """Slaytı (ve ana slayt/düzen grafiklerini) çizim sırasıyla ShapeView listesine çevirir."""
+    sw = float(prs.slide_width or Inches(13.333))
+    sh = float(prs.slide_height or Inches(7.5))
+    theme = _theme_map(prs)
+    accents = [theme.get(f"accent{i}", _THEME_FALLBACK[f"accent{i}"]) for i in range(1, 7)]
+    ctx: Dict[str, Any] = {"theme": theme, "accents": accents, "zip": zf, "dir": image_dir, "n": counter[0],
+                           "roles": {}}
+    out: List[ShapeView] = []
+    show_master = slide._element.get("showMasterSp") not in ("0", "false")
+    if show_master:
+        try:
+            layout = slide.slide_layout
+            if layout._element.get("showMasterSp") not in ("0", "false"):
+                _collect_shape_views(layout.slide_master.shapes, sw, sh, ctx, out, placeholders=False)
+            _collect_shape_views(layout.shapes, sw, sh, ctx, out, placeholders=False)
+        except Exception:
+            pass
+    ctx["roles"] = roles
+    _collect_shape_views(slide.shapes, sw, sh, ctx, out)
+    counter[0] = ctx["n"]
+    return out
+
+
+
+def load_pptx(filepath: str, with_shapes: bool = False, image_dir: Optional[str] = None) -> List[SlideData]:
+    """Bir .pptx dosyasındaki tüm slaytları düzenlenebilir SlideData listesine yükler.
+
+    with_shapes=True: düzenleyicide dosyanın görünümünü çizmek için şekiller,
+    resimler (``image_dir``'e çıkarılır), tablolar ve grafikler de okunur."""
     prs = Presentation(filepath)
+    zf = None
+    counter = [0]
+    if with_shapes:
+        import tempfile
+        import zipfile
+
+        image_dir = image_dir or tempfile.mkdtemp(prefix="efos_sunu_")
+        os.makedirs(image_dir, exist_ok=True)
+        zf = zipfile.ZipFile(filepath)
     slides: List[SlideData] = []
     slide_h = int(prs.slide_height or Inches(7.5))
 
@@ -201,8 +516,22 @@ def load_pptx(filepath: str) -> List[SlideData]:
             body_shape_ids=body_ids,
         )
         sd.orig_state = sd.state()
+        if with_shapes:
+            roles: Dict[int, str] = {}
+            if title_id >= 0:
+                roles[title_id] = "title"
+            for k, bid in enumerate(body_ids[:2]):
+                roles[bid] = f"body{k}"
+            try:
+                sd.shapes = slide_shape_views(prs, slide, zf, image_dir, roles, counter)
+            except Exception:
+                sd.shapes = []
+            sd.aspect = float(prs.slide_width or Inches(13.333)) / float(prs.slide_height or Inches(7.5))
+            sd.slide_h_pt = float(prs.slide_height or Inches(7.5)) / 12700.0
         slides.append(sd)
 
+    if zf is not None:
+        zf.close()
     return slides or [SlideData(title="Sunum Başlığı", body="Alt başlık veya tarih", layout="title")]
 
 

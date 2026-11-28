@@ -78,7 +78,7 @@ class NotesEditorTab(QWidget):
 
     def display_title(self) -> str:
         base = os.path.basename(self.filepath) if self.filepath else "Yeni Not.md"
-        return f"📝 {base}{'*' if self._is_modified else ''}"
+        return f"{base}{'*' if self._is_modified else ''}"
 
     def _toggle_preview(self) -> None:
         visible = not self.preview_btn.isChecked()
