@@ -118,3 +118,10 @@ jobs:
             --title "EFOS-Ofis (son sürüm)" \
             --notes "Otomatik derlendi: ${{ github.sha }} (efos-ofis dalı)" \
             --target "${{ github.sha }}"
+          # Derlenmiş EXE'nin ekran görüntüleri (arayüz denetimi; uygulama sürümü değildir)
+          (cd art/EFOS-Ofis-Ekran && zip -q ../../ekran-denetimi.zip *.png)
+          gh release delete efos-ofis-denetim -R "$GITHUB_REPOSITORY" -y --cleanup-tag || true
+          gh release create efos-ofis-denetim -R "$GITHUB_REPOSITORY" ekran-denetimi.zip --prerelease \
+            --title "EFOS-Ofis CI ekran denetimi" \
+            --notes "Derlenen EXE'nin grafikli örnek dosyalarla açık/koyu tema ekran görüntüleri: ${{ github.sha }}" \
+            --target "${{ github.sha }}"

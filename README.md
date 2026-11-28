@@ -1,6 +1,15 @@
-# EFOS-Ofis v2.2 — Windows Masaüstü + Google Antigravity MCP + Android
+# EFOS-Ofis v2.3 — Windows Masaüstü + Google Antigravity MCP + Android
 
 **EFOS-Ofis**, temel ofis uygulamalarını (Word, Excel, PowerPoint, PDF, Markdown, ZIP), **Google Antigravity MCP** sunucusunu ve **Android** uygulamasını bir araya getirir.
+
+## v2.3'te neler değişti
+- **Grafikler artık görünüyor.** Word, Excel ve PowerPoint dosyalarındaki grafikler gerçek grafik olarak çizilir: sütun/çubuk (kümelenmiş, yığılmış, %100), çizgi, alan, pasta ve halka. Veri etiketleri, lejant, tema renkleri ve Türkçe sayı yazımı (`1.234,5`, `%42`) dosyadaki gibidir. Dağılım, radar gibi henüz çizilemeyen türler için adını gösteren bir yer tutucu çıkar. Grafikler salt okunurdur; dosyada hiç değiştirilmeden korunur.
+  - **Excel:** Sayfanın grafikleri sağdaki panelde gösterilir ve hücre değiştikçe anında güncellenir.
+  - **Word:** Grafik, metin kutusu ve resimler belgede yerinde görünür; kaydedince özgün nesne geri yazılır (resme dönüşmez). Metin kutusu yazıları artık paragrafa karışmaz.
+  - **PowerPoint:** Slaytlar dosyadaki gibi çizilir: metin kutuları, resimler, grafikler, tablolar ve şekil grupları kendi yerinde. Solda slaytların küçük resimleri var.
+- **Excel kaydı grafikleri koruyor.** Masaüstünde de dosya artık yamalanarak kaydedilir: grafik, resim, pivot tablo ve diğer parçalar korunur; "grafik kaybolur" uyarısı kalktı. (Sayfa ekleyip silerseniz eski yönteme geçilir ve uyarı yine çıkar.)
+- **Yeni tasarım.** Simgeli ve gruplu araç çubukları ([Lucide](https://lucide.dev) simgeleri, ISC lisansı), belgede A4 kâğıt görünümü, daha okunaklı tablo, yeni açık/koyu tema.
+- **Android:** Grafikler (belge, tablo, sunu) çizilir; sunu dosyadaki gibi görünür. Arayüz Material 3 tarzına geçti (simgeli alt gezinme, yuvarlak düğmeler ve kartlar, tam koyu tema).
 
 ## v2.2'de neler değişti
 - **Açılan dosyalar artık bozulmuyor.** Var olan bir Word, Excel veya PowerPoint dosyası kaydedilirken sıfırdan yazılmıyor; orijinal dosya güncelleniyor.
@@ -63,6 +72,7 @@ python -m unittest discover -s tests
 Android çekirdek testleri (`android_native/test/SelfTest.java`) APK derleme betiklerinin ilk adımında otomatik çalışır.
 
 ## 6. Bilinen sınırlar
-- **Word düzenleyici:** HTML tabanlıdır. Dipnot, yorum, metin kutusu, içindekiler alanı ve izlenen değişiklikler taşınamaz; bu durumda kaydetmeden önce uyarı verilir.
-- **Excel (masaüstü):** openpyxl grafik ve resimleri koruyamaz. Bu tür dosyalar için uyarı çıkar ve **Farklı Kaydet** önerilir. Android sürümü dosyayı doğrudan yamaladığı için grafikleri korur.
+- **Word düzenleyici:** HTML tabanlıdır. Dipnot, yorum, içindekiler alanı, izlenen değişiklikler ve tablo hücresi içindeki resim/grafikler taşınamaz; bu durumda kaydetmeden önce uyarı verilir. Grafik ve metin kutuları görünür ve korunur ama içerikleri düzenlenemez.
+- **Grafikler:** Salt okunurdur (görüntülenir, düzenlenmez). Dağılım, radar, baloncuk ve Office 2016 grafikleri (şelale, ağaç haritası vb.) şimdilik yer tutucuyla gösterilir.
+- **Excel (masaüstü):** Sayfa eklenir ya da silinirse kayıt openpyxl ile yapılır; bu durumda grafik ve resimler için uyarı çıkar ve **Farklı Kaydet** önerilir.
 - **Android:** Yalnızca ilk sayfa düzenlenir; diğer sayfalar olduğu gibi korunur. Word düzenleyicisi düz metindir ama paragraf biçimleri korunur.
