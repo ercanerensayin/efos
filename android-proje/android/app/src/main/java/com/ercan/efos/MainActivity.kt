@@ -69,7 +69,8 @@ class MainActivity : Activity() {
     private var srcLow = false
 
     private val orijinalSes get() = prefs.getBoolean("orijinalSes", false)
-    private fun audioLabel() = if (orijinalSes) Ortak.tOr("sesIndir", "Ses İndir") else t("mp3Indir")
+    private fun audioLabel() = if (orijinalSes) Ortak.tOr("sesIndir", "Orijinal Ses İndir") else t("mp3Indir")
+    private var lastExt: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -280,7 +281,7 @@ class MainActivity : Activity() {
 
     private fun refreshVersion() {
         val v = runCatching { YoutubeDL.getInstance().versionName(applicationContext) }.getOrNull()
-        lblVersion.text = if (v.isNullOrEmpty()) "" else "yt-dlp $v"
+        lblVersion.text = if (v.isNullOrEmpty()) "" else "yt-dlp " + v.removePrefix("yt-dlp").trim()
     }
 
     private fun update(manual: Boolean) {
@@ -421,7 +422,7 @@ class MainActivity : Activity() {
 
         audioMode = audio; cancelled = false; parts = 0
         lastUri = null; lastMime = null; lastRawError = null
-        srcInfo = null; srcLow = false
+        srcInfo = null; srcLow = false; lastExt = null
         btnOpen.visibility = View.GONE
         btnSniff.visibility = View.GONE
         progress.value = 0f
@@ -451,7 +452,7 @@ class MainActivity : Activity() {
                     if (!f.exists()) continue
                     try {
                         val uri = Kaydet.toDownloads(applicationContext, f)
-                        if (uri != null) { lastUri = uri; lastMime = Kaydet.mime(f); saved++ }
+                        if (uri != null) { lastUri = uri; lastMime = Kaydet.mime(f); lastExt = f.extension; saved++ }
                     } catch (e: Throwable) { error = "Kaydedilemedi: ${e.message}" }
                 }
                 if (saved == 0 && error == null) error = t("indirilemedi")
@@ -496,7 +497,7 @@ class MainActivity : Activity() {
             error == null -> {
                 progress.value = 1f
                 val done = t("tamamlandi").replace("{0}", "İndirilenler/" + Ortak.str("klasor"))
-                val info = srcInfo
+                val info = srcInfo?.let { i -> lastExt?.let { e -> "$i → " + KaynakSes.hedef(e) } ?: i }
                 when {
                     info != null && srcLow -> setStatus(Ortak.tOr("dusukKaynak", "Site düşük kaliteli ses verdi ({0}).").replace("{0}", info), UI.red)
                     info != null && audio -> setStatus(done + "\n" + Ortak.tOr("kaynakSes", "Kaynak ses: {0}").replace("{0}", info), UI.green)

@@ -4,6 +4,9 @@ import java.util.Locale
 
 /** yt-dlp'nin "AUDIO|acodec|abr|format_id" satırını okunur bir kaynak bilgisine çevirir. */
 object KaynakSes {
+    /** Kaydedilen dosyanın biçimi: mp3 → "MP3", diğerleri → ".m4a" gibi. */
+    fun hedef(ext: String): String = if (ext.equals("mp3", true)) "MP3" else "." + ext.lowercase(Locale.ROOT)
+
     /** Dönen değer: (ör. "129 kbps Opus", düşük kaynak mı?) ya da satır okunamazsa null. */
     fun coz(line: String): Pair<String, Boolean>? {
         val p = line.split('|')

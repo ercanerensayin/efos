@@ -37,7 +37,7 @@ internal class MainForm : Form
 	private string srcInfo;
 	private bool srcLow;
 
-	private static string AudioLabel() => Ayarlar.OrijinalSes ? Ortak.TOr("sesIndir", "Ses İndir") : T("mp3Indir");
+	private static string AudioLabel() => Ayarlar.OrijinalSes ? Ortak.TOr("sesIndir", "Orijinal Ses İndir") : T("mp3Indir");
 	private static string AudioTip() => Ayarlar.OrijinalSes ? "Yalnızca sesi, siteden geldiği gibi (yeniden kodlamadan) indir" : "Yalnızca sesi MP3 olarak indir";
 	private string lastError;
 	private string lastDoneUrl;
@@ -652,6 +652,11 @@ internal class MainForm : Form
 				? Path.GetFileName(Ayarlar.Klasor.TrimEnd('\\'))
 				: "İndirilenler\\" + Ortak.Str("klasor");
 			string done = string.Format(T("tamamlandi"), folderName);
+			if (srcInfo != null && !string.IsNullOrEmpty(lastFile))
+			{
+				string ext = Path.GetExtension(lastFile).TrimStart('.');
+				if (ext.Length > 0) srcInfo += " → " + KaynakSes.Hedef(ext);
+			}
 			if (srcInfo != null && srcLow)
 			{
 				string warn = Ortak.TOr("dusukKaynak", "Site düşük kaliteli ses verdi ({0}).").Replace("{0}", srcInfo);

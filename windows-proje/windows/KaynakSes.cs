@@ -7,6 +7,10 @@ namespace EFOS;
 /// <summary>yt-dlp'nin "AUDIO|acodec|abr|format_id" satırını okunur bir kaynak bilgisine çevirir.</summary>
 internal static class KaynakSes
 {
+	/// <summary>Kaydedilen dosyanın biçimi: mp3 → "MP3", diğerleri → ".m4a" gibi.</summary>
+	public static string Hedef(string ext) =>
+		ext.Equals("mp3", StringComparison.OrdinalIgnoreCase) ? "MP3" : "." + ext.ToLowerInvariant();
+
 	public static (string Info, bool Low)? Coz(string line)
 	{
 		string[] p = line.Split('|');
