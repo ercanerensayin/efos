@@ -34,6 +34,11 @@ internal class MainForm : Form
 	private bool cancelled;
 	private bool audioMode;
 	private string lastFile;
+	private string srcInfo;
+	private bool srcLow;
+
+	private static string AudioLabel() => Ayarlar.OrijinalSes ? Ortak.TOr("sesIndir", "Ses İndir") : T("mp3Indir");
+	private static string AudioTip() => Ayarlar.OrijinalSes ? "Yalnızca sesi, siteden geldiği gibi (yeniden kodlamadan) indir" : "Yalnızca sesi MP3 olarak indir";
 	private string lastError;
 	private string lastDoneUrl;
 	private string lastFailedUrl;
@@ -100,14 +105,14 @@ internal class MainForm : Form
 		{
 			Kind = BtnKind.Primary,
 			Glyph = UI.GMusic,
-			Text = T("mp3Indir"),
+			Text = AudioLabel(),
 			Location = new Point(266, 150),
 			Size = new Size(230, 54),
 			TabIndex = 2
 		};
 		btnMp3.Click += (_, _) => OnDownloadClick(btnMp3, audio: true);
 		tips.SetToolTip(btnVideo, "MP4 olarak indir (Enter)");
-		tips.SetToolTip(btnMp3, "Yalnızca sesi MP3 olarak indir");
+		tips.SetToolTip(btnMp3, AudioTip());
 
 		progress = new ProgressLine { Location = new Point(24, 220), Size = new Size(472, 6) };
 		lblTitle = new Label
@@ -297,6 +302,15 @@ internal class MainForm : Form
 		}
 		settingsMenu.Items.Add(container);
 
+		var sesMenu = new ToolStripMenuItem(Ortak.TOr("sesBicimi", "Ses biçimi"));
+		var sesMp3 = new ToolStripMenuItem(Ortak.TOr("sesMp3", "MP3")) { Checked = !Ayarlar.OrijinalSes };
+		sesMp3.Click += (_, _) => SetOrijinalSes(false);
+		var sesOrj = new ToolStripMenuItem(Ortak.TOr("sesOrijinal", "Orijinal ses")) { Checked = Ayarlar.OrijinalSes };
+		sesOrj.Click += (_, _) => SetOrijinalSes(true);
+		sesMenu.DropDownItems.Add(sesMp3);
+		sesMenu.DropDownItems.Add(sesOrj);
+		settingsMenu.Items.Add(sesMenu);
+
 		var cookiesMenu = new ToolStripMenuItem(Ortak.TOr("tarayiciCerez", "Tarayıcı çerezleri"));
 		var browsers = new (string Ad, string Kod)[]
 		{
@@ -330,6 +344,14 @@ internal class MainForm : Form
 			settingsMenu.Items.Add(reset);
 		}
 		settingsMenu.Show(btnSettings, new Point(0, btnSettings.Height));
+	}
+
+	private void SetOrijinalSes(bool on)
+	{
+		Ayarlar.OrijinalSes = on;
+		btnMp3.Text = AudioLabel();
+		tips.SetToolTip(btnMp3, AudioTip());
+		btnMp3.Invalidate();
 	}
 
 	private void ChooseFolder()
@@ -371,7 +393,7 @@ internal class MainForm : Form
 			b.Enabled = !on || isActive;
 			b.Danger = isActive;
 			b.Glyph = isActive ? UI.GCancel : (b == btnMp3 ? UI.GMusic : UI.GVideo);
-			b.Text = isActive ? T("iptal") : (b == btnMp3 ? T("mp3Indir") : T("videoIndir"));
+			b.Text = isActive ? T("iptal") : (b == btnMp3 ? AudioLabel() : T("videoIndir"));
 			b.Invalidate();
 		}
 	}
@@ -488,7 +510,7 @@ internal class MainForm : Form
 		if (ffmpeg != null) args.AddRange(new[] { "--ffmpeg-location", ffmpeg });
 		var kaliteler = Ortak.Kaliteler;
 		string format = kaliteler[Math.Clamp(Ayarlar.Kalite, 0, kaliteler.Length - 1)].Format;
-		args.AddRange(Ortak.Args(audio ? "mp3" : "video").Select(a => a.Replace("{format}", format)));
+		args.AddRange(Ortak.Args(!audio ? "video" : Ayarlar.OrijinalSes ? "orijinalSes" : "mp3").Select(a => a.Replace("{format}", format)));
 		if (!audio)
 		{
 			var bicimler = Ortak.Bicimler;
@@ -510,6 +532,8 @@ internal class MainForm : Form
 		cancelled = false;
 		lastError = null;
 		lastFile = null;
+		srcInfo = null;
+		srcLow = false;
 		parts = 0;
 		progress.Value = 0f;
 		lblTitle.Text = T("inceleniyor");
@@ -565,6 +589,15 @@ internal class MainForm : Form
 				status.Set(UI.GDownload, text, UI.Accent);
 			}
 		}
+		else if (line.StartsWith("AUDIO|"))
+		{
+			var k = KaynakSes.Coz(line);
+			if (k != null)
+			{
+				srcInfo = k.Value.Info;
+				srcLow |= k.Value.Low;
+			}
+		}
 		else if (line.StartsWith("TITLE|"))
 		{
 			lblTitle.Text = line.Substring(6);
@@ -618,7 +651,23 @@ internal class MainForm : Form
 			string folderName = Ayarlar.OzelKlasor
 				? Path.GetFileName(Ayarlar.Klasor.TrimEnd('\\'))
 				: "İndirilenler\\" + Ortak.Str("klasor");
-			status.Set(UI.GDone, string.Format(T("tamamlandi"), folderName), UI.Green);
+			string done = string.Format(T("tamamlandi"), folderName);
+			if (srcInfo != null && srcLow)
+			{
+				string warn = Ortak.TOr("dusukKaynak", "Site düşük kaliteli ses verdi ({0}).").Replace("{0}", srcInfo);
+				status.Set(UI.GDone, warn, UI.Red);
+				tips.SetToolTip(status, done + "\n" + warn);
+			}
+			else if (srcInfo != null && audio)
+			{
+				string info = Ortak.TOr("kaynakSes", "Kaynak ses: {0}").Replace("{0}", srcInfo);
+				status.Set(UI.GDone, done + "  ·  " + info, UI.Green);
+				tips.SetToolTip(status, done + "\n" + info);
+			}
+			else
+			{
+				status.Set(UI.GDone, done, UI.Green);
+			}
 			if (lastFile != null && File.Exists(lastFile))
 			{
 				btnFolder.Text = T("dosyayiGoster");

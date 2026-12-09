@@ -40,7 +40,8 @@
       { "ad": "WEBM", "args": ["-S", "res,vcodec:vp9,acodec:opus", "--merge-output-format", "webm/mkv"] },
       { "ad": "Orijinal (sitedeki biçim)", "args": [] }
     ],
-    "mp3": ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-metadata", "--embed-thumbnail"],
+    "mp3": ["-f", "ba[format_id!*=-drc]/ba/b", "-S", "abr,acodec:opus", "--print", "before_dl:AUDIO|%(acodec)s|%(abr)s|%(format_id)s", "-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-metadata", "--embed-thumbnail"],
+    "orijinalSes": ["-f", "ba[format_id!*=-drc]/ba/b", "-S", "abr,acodec:opus", "--print", "before_dl:AUDIO|%(acodec)s|%(abr)s|%(format_id)s", "-x", "--audio-format", "best", "--embed-metadata"],
     "listeKapali": ["--no-playlist"],
     "listeAcik": ["--yes-playlist"],
     "kaliteler": [
@@ -58,6 +59,12 @@
     "yapistir": "Yapıştır",
     "videoIndir": "Video indir",
     "mp3Indir": "MP3 indir",
+    "sesIndir": "Ses İndir",
+    "sesBicimi": "Ses biçimi",
+    "sesMp3": "MP3 (her cihazda çalar)",
+    "sesOrijinal": "Orijinal ses (yeniden kodlamadan, en yüksek kalite)",
+    "kaynakSes": "Kaynak ses: {0}",
+    "dusukKaynak": "İndirildi, ancak site düşük kaliteli ses verdi ({0}). Güncelle'ye basıp tekrar deneyin.",
     "iptal": "İptal",
     "klasoruAc": "Klasörü aç",
     "dosyayiGoster": "Dosyayı göster",

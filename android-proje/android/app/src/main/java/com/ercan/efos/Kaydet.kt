@@ -19,6 +19,9 @@ object Kaydet {
         val ext = f.extension.lowercase(Locale.ROOT)
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
             "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "opus", "ogg" -> "audio/ogg"
+            "webm" -> "audio/webm"
             "mp4" -> "video/mp4"
             else -> "application/octet-stream"
         }

@@ -65,6 +65,11 @@ class MainActivity : Activity() {
     private var lastFailedUrl: String? = null
     private var lastFailedAudio = false
     private var pendingAudio: Boolean? = null
+    private var srcInfo: String? = null
+    private var srcLow = false
+
+    private val orijinalSes get() = prefs.getBoolean("orijinalSes", false)
+    private fun audioLabel() = if (orijinalSes) Ortak.tOr("sesIndir", "Ses İndir") else t("mp3Indir")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -146,7 +151,7 @@ class MainActivity : Activity() {
 
         val row = LinearLayout(this)
         btnVideo = UI.button(this, t("videoIndir"), primary = true, dp = dp).apply { setOnClickListener { onDownload(this, false) } }
-        btnMp3 = UI.button(this, t("mp3Indir"), primary = true, dp = dp).apply { setOnClickListener { onDownload(this, true) } }
+        btnMp3 = UI.button(this, audioLabel(), primary = true, dp = dp).apply { setOnClickListener { onDownload(this, true) } }
         row.addView(btnVideo, LinearLayout.LayoutParams(0, px(54), 1f).apply { rightMargin = px(6) })
         row.addView(btnMp3, LinearLayout.LayoutParams(0, px(54), 1f).apply { leftMargin = px(6) })
         root.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = px(12) })
@@ -224,7 +229,7 @@ class MainActivity : Activity() {
         for (b in listOf(btnVideo, btnMp3)) {
             val isActive = on && b == active
             b.isEnabled = !on || isActive
-            b.text = if (isActive) t("iptal") else if (b == btnMp3) t("mp3Indir") else t("videoIndir")
+            b.text = if (isActive) t("iptal") else if (b == btnMp3) audioLabel() else t("videoIndir")
             val fill = when { isActive -> UI.danger; on -> UI.disabled; else -> UI.accent }
             UI.styleButton(b, fill, if (isActive) UI.dangerDown else UI.accentDown, 9 * dp)
         }
@@ -314,11 +319,25 @@ class MainActivity : Activity() {
         val q = Ortak.kaliteler
         val qi = prefs.getInt("kalite", 0).coerceIn(0, q.size - 1)
         val liste = prefs.getBoolean("liste", false)
-        val items = arrayOf(t("kalite") + ": " + q[qi].first, t("listeyiIndir") + ": " + if (liste) "Açık" else "Kapalı")
+        val sesAdlari = arrayOf(Ortak.tOr("sesMp3", "MP3"), Ortak.tOr("sesOrijinal", "Orijinal ses"))
+        val sesI = if (orijinalSes) 1 else 0
+        val items = arrayOf(
+            t("kalite") + ": " + q[qi].first,
+            Ortak.tOr("sesBicimi", "Ses biçimi") + ": " + sesAdlari[sesI],
+            t("listeyiIndir") + ": " + if (liste) "Açık" else "Kapalı"
+        )
         AlertDialog.Builder(this).setTitle(t("ayarlar")).setItems(items) { _, which ->
             if (which == 0) {
                 AlertDialog.Builder(this).setTitle(t("kalite"))
                     .setSingleChoiceItems(q.map { it.first }.toTypedArray(), qi) { d, i -> prefs.edit().putInt("kalite", i).apply(); d.dismiss() }
+                    .show()
+            } else if (which == 1) {
+                AlertDialog.Builder(this).setTitle(Ortak.tOr("sesBicimi", "Ses biçimi"))
+                    .setSingleChoiceItems(sesAdlari, sesI) { d, i ->
+                        prefs.edit().putBoolean("orijinalSes", i == 1).apply()
+                        btnMp3.text = audioLabel()
+                        d.dismiss()
+                    }
                     .show()
             } else {
                 prefs.edit().putBoolean("liste", !liste).apply()
@@ -396,12 +415,13 @@ class MainActivity : Activity() {
         val args = Ortak.args("ortak")
         args += Ortak.args(if (prefs.getBoolean("liste", false)) "listeAcik" else "listeKapali")
         args += listOf("-P", tmp.absolutePath, "-o", Ortak.cikti)
-        args += Ortak.args(if (audio) "mp3" else "video").map { it.replace("{format}", format) }
+        args += Ortak.args(if (!audio) "video" else if (orijinalSes) "orijinalSes" else "mp3").map { it.replace("{format}", format) }
         args += extraArgs
         val request = YoutubeDLRequest(url).addCommands(args)
 
         audioMode = audio; cancelled = false; parts = 0
         lastUri = null; lastMime = null; lastRawError = null
+        srcInfo = null; srcLow = false
         btnOpen.visibility = View.GONE
         btnSniff.visibility = View.GONE
         progress.value = 0f
@@ -456,6 +476,7 @@ class MainActivity : Activity() {
                 if (!audioMode && parts >= 2) text += "  ·  ${t("sesParcasi")}"
                 setStatus(text, UI.accent)
             }
+            line.startsWith("AUDIO|") -> KaynakSes.coz(line)?.let { (info, low) -> srcInfo = info; srcLow = srcLow || low }
             line.startsWith("TITLE|") -> { lblTitle.text = line.substring(6); parts = 0 }
             line.startsWith("[download] Destination") -> parts++
             line.startsWith("[Merger]") -> { progress.value = 1f; setStatus(t("birlestiriliyor"), UI.accent) }
@@ -474,7 +495,13 @@ class MainActivity : Activity() {
             }
             error == null -> {
                 progress.value = 1f
-                setStatus(t("tamamlandi").replace("{0}", "İndirilenler/" + Ortak.str("klasor")), UI.green)
+                val done = t("tamamlandi").replace("{0}", "İndirilenler/" + Ortak.str("klasor"))
+                val info = srcInfo
+                when {
+                    info != null && srcLow -> setStatus(Ortak.tOr("dusukKaynak", "Site düşük kaliteli ses verdi ({0}).").replace("{0}", info), UI.red)
+                    info != null && audio -> setStatus(done + "\n" + Ortak.tOr("kaynakSes", "Kaynak ses: {0}").replace("{0}", info), UI.green)
+                    else -> setStatus(done, UI.green)
+                }
                 btnOpen.visibility = if (lastUri != null) View.VISIBLE else View.GONE
                 btnSniff.visibility = View.GONE
                 lastDoneUrl = url

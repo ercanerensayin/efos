@@ -33,6 +33,13 @@ internal static class Ayarlar
 		set => Set("bicim", value.ToString());
 	}
 
+	/// <summary>Ses indirmede MP3'e çevirmek yerine siteden gelen sesi olduğu gibi kaydet.</summary>
+	public static bool OrijinalSes
+	{
+		get => Values.TryGetValue("orijinalSes", out var v) && v == "1";
+		set => Set("orijinalSes", value ? "1" : "0");
+	}
+
 	public static bool Liste
 	{
 		get => Values.TryGetValue("liste", out var v) && v == "1";
