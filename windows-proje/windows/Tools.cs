@@ -12,8 +12,13 @@ internal static class Tools
 {
 	private static string WingetPackages => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Packages");
 
+	/// <summary>EFOS.exe'nin bulunduğu klasör (BENIOKU: yt-dlp.exe ve ffmpeg exe'nin yanına konabilir).</summary>
+	private static string AppDir => AppContext.BaseDirectory;
+
 	public static string YtDlp()
 	{
+		string local = Path.Combine(AppDir, "yt-dlp.exe");
+		if (File.Exists(local)) return local;
 		try
 		{
 			string[] directories = Directory.GetDirectories(WingetPackages, "yt-dlp.yt-dlp_*");
@@ -34,6 +39,9 @@ internal static class Tools
 
 	public static string FfmpegDir()
 	{
+		if (File.Exists(Path.Combine(AppDir, "ffmpeg.exe"))) return AppDir.TrimEnd('\\');
+		string sub = Path.Combine(AppDir, "ffmpeg", "bin");
+		if (File.Exists(Path.Combine(sub, "ffmpeg.exe"))) return sub;
 		try
 		{
 			string[] directories = Directory.GetDirectories(WingetPackages, "yt-dlp.FFmpeg_*");

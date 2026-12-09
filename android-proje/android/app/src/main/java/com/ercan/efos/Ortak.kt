@@ -5,7 +5,7 @@ import android.graphics.Color
 import org.json.JSONObject
 import java.util.Locale
 
-/** ortak/efos.json dosyasını okur (Windows sürümü de aynı dosyayı kullanır). */
+/** Repo kökündeki ortak/efos.json dosyasını okur; Windows sürümü de aynı dosyayı kullanır. */
 object Ortak {
     private lateinit var r: JSONObject
 
@@ -23,6 +23,12 @@ object Ortak {
     fun args(k: String): MutableList<String> {
         val a = r.getJSONObject("ytdlp").getJSONArray(k)
         return MutableList(a.length()) { a.getString(it) }
+    }
+
+    /** Video kapsayıcı biçimi argümanları (Android her zaman ilk biçimi, MP4'ü kullanır). */
+    fun bicimArgs(i: Int): List<String> {
+        val a = r.getJSONObject("ytdlp").getJSONArray("bicimler").getJSONObject(i).getJSONArray("args")
+        return List(a.length()) { a.getString(it) }
     }
 
     val kaliteler: List<Pair<String, String>>

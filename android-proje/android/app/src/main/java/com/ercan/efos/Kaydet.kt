@@ -58,7 +58,8 @@ object Kaydet {
             val done = CountDownLatch(1)
             MediaScannerConnection.scanFile(ctx, arrayOf(dst.path), arrayOf(mime(dst))) { _, uri -> result = uri; done.countDown() }
             done.await(5, TimeUnit.SECONDS)
-            result
+            // Tarayıcı 5 sn içinde dönmezse dosya yine de kaydedilmiştir; hata gösterme.
+            result ?: Uri.fromFile(dst)
         }
     }
 }

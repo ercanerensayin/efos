@@ -21,7 +21,7 @@ android {
         debug { signingConfig = signingConfigs.getByName("sabit") }
     }
     // Windows sürümüyle ORTAK dosya (renkler, metinler, yt-dlp ayarları, hata çevirileri)
-    sourceSets["main"].assets.srcDirs("../../ortak")
+    sourceSets["main"].assets.srcDirs("../../../ortak")
     packaging { jniLibs { useLegacyPackaging = true } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     lint { abortOnError = false; checkReleaseBuilds = false }

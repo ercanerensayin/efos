@@ -44,6 +44,7 @@ internal class MainForm : Form
 	private string lastFailedUrl;
 	private bool lastFailedAudio;
 	private int parts;
+	private int filesDone;
 	private readonly string startUrl;
 
 	public MainForm(string url = null)
@@ -534,6 +535,7 @@ internal class MainForm : Form
 		lastFile = null;
 		srcInfo = null;
 		srcLow = false;
+		filesDone = 0;
 		parts = 0;
 		progress.Value = 0f;
 		lblTitle.Text = T("inceleniyor");
@@ -607,6 +609,7 @@ internal class MainForm : Form
 		else if (line.StartsWith("FILE|"))
 		{
 			lastFile = line.Substring(5).Trim();
+			filesDone++;
 		}
 		else if (line.StartsWith("[download] Destination"))
 		{
@@ -620,7 +623,7 @@ internal class MainForm : Form
 		else if (line.StartsWith("[ExtractAudio]"))
 		{
 			progress.Value = 1f;
-			status.Set(UI.GSync, T("donusturuluyor"), UI.Accent);
+			status.Set(UI.GSync, Ayarlar.OrijinalSes && audioMode ? Ortak.TOr("sesHazirlaniyor", "Ses dosyası hazırlanıyor…") : T("donusturuluyor"), UI.Accent);
 		}
 		else if (line.Contains("has already been downloaded"))
 		{
@@ -666,7 +669,7 @@ internal class MainForm : Form
 			else if (srcInfo != null && audio)
 			{
 				string info = Ortak.TOr("kaynakSes", "Kaynak ses: {0}").Replace("{0}", srcInfo);
-				status.Set(UI.GDone, done + "  ·  " + info, UI.Green);
+				status.Set(UI.GDone, info, UI.Green);
 				tips.SetToolTip(status, done + "\n" + info);
 			}
 			else
@@ -680,6 +683,16 @@ internal class MainForm : Form
 			}
 			lastDoneUrl = url;
 			urlBox.Box.Clear();
+		}
+		else if (filesDone > 0 && lastFile != null && File.Exists(lastFile))
+		{
+			// Oynatma listesinde bazı öğeler indirilemedi; inenler klasörde duruyor.
+			progress.Value = 1f;
+			status.Set(UI.GError, Ortak.TOr("kismiListe", "{0} dosya kaydedildi; bazı öğeler indirilemedi.").Replace("{0}", filesDone.ToString()), UI.Red);
+			status.Cursor = string.IsNullOrWhiteSpace(lastError) ? Cursors.Default : Cursors.Hand;
+			tips.SetToolTip(status, string.IsNullOrWhiteSpace(lastError) ? "" : lastError + "\n(Ayrıntı için tıklayın)");
+			btnFolder.Text = T("dosyayiGoster");
+			btnFolder.Invalidate();
 		}
 		else
 		{
@@ -716,15 +729,24 @@ internal class MainForm : Form
 			progress.Value = 0.6f;
 			string ff = Tools.FfmpegDir();
 			int c2 = 0;
+			bool ffTried = false;
 			// FFmpeg winget dışında (PATH'te) kuruluysa ona dokunma.
 			if (ff == null || ff.Contains(@"\WinGet\Packages\", StringComparison.OrdinalIgnoreCase))
 			{
 				string[] a2 = new[] { ff != null ? "upgrade" : "install", "--id", "yt-dlp.FFmpeg" }.Concat(common).ToArray();
 				c2 = (await Tools.Run(winget, a2)).Code;
+				ffTried = true;
 			}
-			ffmpegChanged = c2 == 0;
+			ffmpegChanged = ffTried && c2 == 0;
 			const int NoUpdate = -1978335189; // APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
-			ok = (c1 == 0 || c1 == NoUpdate) && (c2 == 0 || c2 == NoUpdate);
+			bool ytOk = c1 == 0 || c1 == NoUpdate;
+			// yt-dlp winget dışında kuruluysa (exe yanında ya da PATH'te) winget onu güncelleyemez: yt-dlp -U ile dene.
+			if (!ytOk && before != null && Tools.YtDlp() is string ytSelf
+				&& !ytSelf.Contains(@"\WinGet\Packages\", StringComparison.OrdinalIgnoreCase))
+			{
+				ytOk = (await Tools.Run(ytSelf, "-U")).Code == 0;
+			}
+			ok = ytOk && (c2 == 0 || c2 == NoUpdate);
 		}
 		else if (Tools.YtDlp() is string yt)
 		{

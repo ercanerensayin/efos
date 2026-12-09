@@ -417,6 +417,7 @@ class MainActivity : Activity() {
         args += Ortak.args(if (prefs.getBoolean("liste", false)) "listeAcik" else "listeKapali")
         args += listOf("-P", tmp.absolutePath, "-o", Ortak.cikti)
         args += Ortak.args(if (!audio) "video" else if (orijinalSes) "orijinalSes" else "mp3").map { it.replace("{format}", format) }
+        if (!audio) args += Ortak.bicimArgs(0)
         args += extraArgs
         val request = YoutubeDLRequest(url).addCommands(args)
 
@@ -446,19 +447,21 @@ class MainActivity : Activity() {
             }
             // Başarılıysa dosyaları İndirilenler/Videolar'a taşı.
             var saved = 0
-            if (!cancelled && error == null) {
+            // Oynatma listesinde bir öğe başarısız olsa bile inmiş olanları kaydet.
+            if (!cancelled) {
                 for (path in synchronized(files) { files.toList() }) {
                     val f = File(path)
                     if (!f.exists()) continue
                     try {
                         val uri = Kaydet.toDownloads(applicationContext, f)
                         if (uri != null) { lastUri = uri; lastMime = Kaydet.mime(f); lastExt = f.extension; saved++ }
-                    } catch (e: Throwable) { error = "Kaydedilemedi: ${e.message}" }
+                    } catch (e: Throwable) { if (error == null) error = "Kaydedilemedi: ${e.message}" }
                 }
                 if (saved == 0 && error == null) error = t("indirilemedi")
             }
             tmp.deleteRecursively()
-            runOnUiThread { onFinished(error, originUrl, audio) }
+            val kaydedilen = saved
+            runOnUiThread { onFinished(error, originUrl, audio, kaydedilen) }
         }
     }
 
@@ -481,12 +484,12 @@ class MainActivity : Activity() {
             line.startsWith("TITLE|") -> { lblTitle.text = line.substring(6); parts = 0 }
             line.startsWith("[download] Destination") -> parts++
             line.startsWith("[Merger]") -> { progress.value = 1f; setStatus(t("birlestiriliyor"), UI.accent) }
-            line.startsWith("[ExtractAudio]") -> { progress.value = 1f; setStatus(t("donusturuluyor"), UI.accent) }
+            line.startsWith("[ExtractAudio]") -> { progress.value = 1f; setStatus(if (orijinalSes) Ortak.tOr("sesHazirlaniyor", "Ses dosyası hazırlanıyor…") else t("donusturuluyor"), UI.accent) }
             line.contains("has already been downloaded") -> progress.value = 1f
         }
     }
 
-    private fun onFinished(error: String?, url: String, audio: Boolean) {
+    private fun onFinished(error: String?, url: String, audio: Boolean, saved: Int = 0) {
         setBusy(false, null)
         when {
             cancelled -> {
@@ -507,6 +510,13 @@ class MainActivity : Activity() {
                 btnSniff.visibility = View.GONE
                 lastDoneUrl = url
                 urlEdit.setText("")
+            }
+            saved > 0 -> {
+                progress.value = 1f
+                lastRawError = error
+                setStatus(Ortak.tOr("kismiListe", "{0} dosya kaydedildi; bazı öğeler indirilemedi.").replace("{0}", saved.toString()) +
+                    " (" + Ortak.tOr("hataAyrinti", "Ayrıntı için dokunun") + ")", UI.red)
+                btnOpen.visibility = if (lastUri != null) View.VISIBLE else View.GONE
             }
             else -> {
                 progress.value = 0f

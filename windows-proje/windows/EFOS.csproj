@@ -29,6 +29,6 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Android sürümüyle ORTAK dosya: renkler, metinler, yt-dlp ayarları, hata çevirileri -->
-    <EmbeddedResource Include="..\ortak\efos.json" LogicalName="efos.json" />
+    <EmbeddedResource Include="..\..\ortak\efos.json" LogicalName="efos.json" />
   </ItemGroup>
 </Project>
