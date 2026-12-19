@@ -223,8 +223,21 @@ class SlideEditorTab(QWidget):
         return self._is_modified
 
     def display_title(self) -> str:
-        base = os.path.basename(self.filepath) if self.filepath else "Yeni Sunu.pptx"
+        base = (
+            os.path.basename(self.filepath)
+            if self.filepath
+            else getattr(self, "_template_title", None) or "Yeni Sunu.pptx"
+        )
         return f"{base}{'*' if self._is_modified else ''}"
+
+    def detach_as_template_copy(self, template_path: str) -> None:
+        """Şablondan açılan sunuyu orijinalinden koparır (kaydederken yeni ad ister)."""
+        stem = os.path.splitext(os.path.basename(template_path))[0]
+        self.filepath = None
+        self._template_title = f"{stem} (Yeni).pptx"
+        self._is_modified = True
+        self.modified_changed.emit(True)
+        self.status_message.emit(f"Şablondan yeni sunu açıldı: {os.path.basename(template_path)}")
 
     def _build_toolbar(self) -> QToolBar:
         tb = QToolBar()

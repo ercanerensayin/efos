@@ -365,8 +365,22 @@ class SpreadsheetEditorTab(QWidget):
         return self._is_modified
 
     def display_title(self) -> str:
-        base = os.path.basename(self.filepath) if self.filepath else "Yeni Tablo.xlsx"
+        base = (
+            os.path.basename(self.filepath)
+            if self.filepath
+            else getattr(self, "_template_title", None) or "Yeni Tablo.xlsx"
+        )
         return f"{base}{'*' if self._is_modified else ''}"
+
+    def detach_as_template_copy(self, template_path: str) -> None:
+        """Şablondan açılan tabloyu orijinalinden koparır (kaydederken yeni ad ister)."""
+        stem = os.path.splitext(os.path.basename(template_path))[0]
+        ext = os.path.splitext(template_path)[1].lower() or ".xlsx"
+        self.filepath = None
+        self._template_title = f"{stem} (Yeni){ext}"
+        self._is_modified = True
+        self.modified_changed.emit(True)
+        self.status_message.emit(f"Şablondan yeni tablo açıldı: {os.path.basename(template_path)}")
 
     def _current_sheet(self) -> Optional[_SingleSheetView]:
         w = self.sheet_tabs.currentWidget()
