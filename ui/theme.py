@@ -335,7 +335,7 @@ QListWidget#paletteList {{
     padding: 2px;
 }}
 QListWidget#paletteList::item {{
-    padding: 8px 10px;
+    padding: 0px;
     border-radius: 6px;
 }}
 QListWidget#paletteList::item:selected {{
@@ -370,6 +370,27 @@ QLabel#shortcutBadge {{
 QLabel#statusOk {{ color: {status_ok}; font-weight: 600; font-size: 9pt; padding: 0 6px; }}
 QLabel#statusWarn {{ color: {status_warn}; font-weight: 600; font-size: 9pt; padding: 0 6px; }}
 QLabel#statusErr {{ color: {status_err}; font-weight: 600; font-size: 9pt; padding: 0 6px; }}
+QPushButton#statusLink {{
+    background: transparent;
+    border: none;
+    color: {accent};
+    font-size: 9pt;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+}}
+QPushButton#statusLink:hover {{ background-color: {hover}; text-decoration: underline; }}
+QPushButton#statusMutedLink {{
+    background: transparent;
+    border: none;
+    color: {muted};
+    font-size: 9pt;
+    padding: 1px 6px;
+    border-radius: 4px;
+}}
+QPushButton#statusMutedLink:hover {{ background-color: {hover}; color: {text}; }}
+QLabel#formulaHint {{ color: {muted}; font-size: 8.5pt; padding: 0 4px; }}
+QLabel#formulaErrorHint {{ color: {status_err}; font-size: 8.5pt; font-weight: 600; padding: 0 4px; }}
 
 QLabel#panelHeader {{ font-weight: 600; color: {text}; padding: 4px 2px; }}
 QLabel#mutedLabel {{ color: {muted}; font-size: 9pt; }}

@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.backup_manager import default_backup_manager
 from core.text_tr import tr_matches
 
 
@@ -44,21 +45,8 @@ def detect_file_kind(filepath: str) -> str:
 
 
 def has_backup_for(filepath: Optional[str]) -> bool:
-    """Belirtilen dosya için yanında .efos-yedek.* kopyası olup olmadığını denetler."""
-    if not filepath:
-        return False
-    parent = os.path.dirname(os.path.abspath(filepath))
-    base = os.path.basename(filepath)
-    if not parent or not os.path.isdir(parent):
-        return False
-    prefix = f"{base}.efos-yedek."
-    try:
-        for name in os.listdir(parent):
-            if name.startswith(prefix):
-                return True
-    except OSError:
-        return False
-    return False
+    """Belirtilen dosya için yanında EFOS yedeği olup olmadığını önbellekli denetler."""
+    return default_backup_manager().has_backup_for(filepath)
 
 
 @dataclass

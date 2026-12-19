@@ -2,17 +2,18 @@
 
 Standart JSON-RPC 2.0 stdio protokolü üzerinden Antigravity IDE / Desktop App / CLI
 ajanlarına yerel Excel (.xlsx/.csv), Word (.docx), PowerPoint (.pptx), PDF,
-ZIP/arşiv ayıklama-oluşturma, belge dönüştürme, çoklu ofis arama, Markdown not
-ve görsel işleme yetenekleri sunar.
+ZIP/arşiv ayıklama-oluşturma, belge dönüştürme, çoklu ofis arama, Markdown not,
+görsel işleme ve B3 güven üçlüsü (dry_run, gizlilik korumalı işlem günlüğü,
+SHA-256 doğrulamalı undo_last) yetenekleri sunar.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import html as html_lib
 import json
 import os
 import re
-import shutil
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -24,7 +25,9 @@ if ROOT_DIR not in sys.path:
 from PIL import Image
 from docx import Document
 
+from core.agent_journal import AgentJournal, file_sha256
 from core.archive_engine import create_zip, extract_archive, list_archive
+from core.backup_manager import default_backup_manager
 from core.docx_engine import load_docx_to_html, save_html_to_docx
 from core.formula_engine import FormulaEngine, format_display_value, parse_cell_ref
 from core.pdf_engine import (
@@ -42,8 +45,34 @@ from core.pptx_engine import SLIDE_THEMES, SlideData, load_pptx, save_pptx
 from core.xlsx_engine import CellData, SheetData, load_csv, load_xlsx, save_csv, save_xlsx
 
 
-SERVER_INFO = {"name": "efos-ofis", "version": "2.3.0"}
+SERVER_INFO = {"name": "efos-ofis", "version": "2.4.0"}
 PROTOCOL_VERSION = "2024-11-05"
+
+_DRY_RUN_PROP: Dict[str, Any] = {
+    "type": "boolean",
+    "default": False,
+    "description": "True iken dosyaya yazmaz ve yedek oluşturmaz; yalnızca beklenen değişiklik özetini döndürür",
+}
+
+WRITE_TOOL_NAMES = (
+    "excel_write",
+    "csv_to_excel",
+    "excel_to_csv",
+    "word_write",
+    "word_find_replace",
+    "pptx_write",
+    "pdf_write",
+    "pdf_merge",
+    "pdf_split",
+    "pdf_rotate",
+    "pdf_to_images",
+    "pdf_metadata",
+    "zip_extract",
+    "zip_create",
+    "office_to_pdf",
+    "markdown_note",
+    "image_office_tool",
+)
 
 TOOLS_SPEC: List[Dict[str, Any]] = [
     # --- EXCEL / CSV ---
@@ -77,6 +106,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                     "type": "object",
                     "description": "Koordinat bazlı güncellemeler (örn. {'B5': '=TOPLA(B2:B4)'})",
                 },
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["filepath"],
         },
@@ -91,6 +121,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "output_xlsx": {"type": "string", "description": "Hedef .xlsx dosya yolu"},
                 "sheet_name": {"type": "string", "default": "Veriler"},
                 "bold_header": {"type": "boolean", "default": True},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["input_csv", "output_xlsx"],
         },
@@ -106,6 +137,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "sheet_name": {"type": "string", "description": "Aktarılacak sayfa adı (boşsa ilk sayfa)"},
                 "delimiter": {"type": "string", "default": ";", "description": "Sütun ayırıcı (';' veya ',')"},
                 "evaluate_formulas": {"type": "boolean", "default": True},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["input_xlsx", "output_csv"],
         },
@@ -131,6 +163,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "paragraphs": {"type": "array", "items": {"type": "string"}},
                 "tables": {"type": "array", "description": "2B metin dizilerinden oluşan tablolar"},
                 "html": {"type": "string", "description": "İsteğe bağlı zengin HTML içerik (biçimlendirmeler korunur)"},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["filepath"],
         },
@@ -142,13 +175,14 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "filepath": {"type": "string", "description": "Kaynak .docx dosya yolu"},
-                "output_path": {"type": "string", "description": "İsteğe bağlı hedef dosya yolu (boşsa dosyanın üzerine yazar; önce <ad>.efos-yedek.docx yedeği alınır)"},
+                "output_path": {"type": "string", "description": "İsteğe bağlı hedef dosya yolu (boşsa dosyanın üzerine yazar; önce zaman damgalı .efos-yedek alınır)"},
                 "find": {"type": "string", "description": "Tekil arama metni"},
                 "replace": {"type": "string", "description": "Tekil değiştirme metni"},
                 "replacements": {
                     "type": "object",
                     "description": "Çoklu eşleme sözlüğü (örn. {'{{MUSTERI}}': 'EFOS A.Ş.', '{{TARIH}}': '2026-11-25'})",
                 },
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["filepath"],
         },
@@ -188,6 +222,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                         },
                     },
                 },
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["filepath", "slides"],
         },
@@ -219,6 +254,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "markdown": {"type": "string", "description": "İsteğe bağlı Markdown içeriği"},
                 "html": {"type": "string", "description": "İsteğe bağlı doğrudan HTML içeriği"},
                 "landscape": {"type": "boolean", "default": False, "description": "Yatay A4 sayfa düzeni"},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["filepath"],
         },
@@ -231,6 +267,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "properties": {
                 "input_paths": {"type": "array", "items": {"type": "string"}},
                 "output_path": {"type": "string"},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["input_paths", "output_path"],
         },
@@ -245,6 +282,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "output_path": {"type": "string"},
                 "start_page": {"type": "integer"},
                 "end_page": {"type": "integer"},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["input_path", "output_path", "start_page", "end_page"],
         },
@@ -263,6 +301,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                     "items": {"type": "integer"},
                     "description": "İsteğe bağlı 1-tabanlı sayfa listesi (boşsa tüm sayfalar)",
                 },
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["input_path", "output_path", "angle"],
         },
@@ -278,6 +317,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "pages": {"type": "array", "items": {"type": "integer"}, "description": "İsteğe bağlı 1-tabanlı sayfa listesi"},
                 "scale": {"type": "number", "default": 2.0, "description": "Render ölçeği (varsayılan 2.0)"},
                 "image_format": {"type": "string", "enum": ["PNG", "JPEG", "JPG", "WEBP"], "default": "PNG"},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["input_path", "output_dir"],
         },
@@ -289,11 +329,12 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "filepath": {"type": "string", "description": "Kaynak .pdf dosya yolu"},
-                "output_path": {"type": "string", "description": "Güncelleme için hedef dosya yolu (boşsa üzerine yazar; önce .efos-yedek.pdf yedeği alınır)"},
+                "output_path": {"type": "string", "description": "Güncelleme için hedef dosya yolu (boşsa üzerine yazar; önce zaman damgalı .efos-yedek alınır)"},
                 "updates": {
                     "type": "object",
                     "description": "Güncellenecek alanlar (title, author, subject, keywords, creator)",
                 },
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["filepath"],
         },
@@ -311,6 +352,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "pattern": {"type": "string", "description": "İsteğe bağlı glob filtresi (örn. '*.xlsx' veya 'raporlar/*.pdf')"},
                 "password": {"type": "string", "description": "Şifreli ZIP dosyaları için parola"},
                 "overwrite": {"type": "boolean", "default": True},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["archive_path", "output_dir"],
         },
@@ -333,6 +375,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                     "enum": ["deflated", "stored", "bzip2", "lzma"],
                     "default": "deflated",
                 },
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["source_paths", "output_zip"],
         },
@@ -363,6 +406,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 },
                 "output_pdf": {"type": "string", "description": "Hedef .pdf dosya yolu"},
                 "landscape": {"type": "boolean", "default": False},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["output_pdf"],
         },
@@ -394,6 +438,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "filepath": {"type": "string", "description": "Hedef .md veya .txt dosya yolu"},
                 "action": {"type": "string", "enum": ["read", "write", "append"], "default": "read"},
                 "content": {"type": "string", "description": "Yazılacak veya eklenecek içerik (write/append için)"},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["filepath"],
         },
@@ -411,15 +456,42 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "max_height": {"type": "integer", "description": "Maksimum yükseklik (piksel)"},
                 "target_format": {"type": "string", "enum": ["PNG", "JPEG", "JPG", "WEBP", "BMP", "PDF"]},
                 "quality": {"type": "integer", "default": 90},
+                "dry_run": _DRY_RUN_PROP,
             },
             "required": ["input_path"],
+        },
+    },
+    # --- AJAN GÜVENLİĞİ: GÜNLÜK VE GERİ ALMA (B3) ---
+    {
+        "name": "agent_log_list",
+        "description": "EFOS-Ofis MCP üzerinden yapılan son yazma ve geri alma işlemlerinin gizlilik korumalı özet günlüğünü listeler (belge içeriği içermez).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "default": 20, "description": "Döndürülecek en fazla kayıt sayısı"},
+            },
+        },
+    },
+    {
+        "name": "undo_last",
+        "description": "Son MCP yazma işlemini önceki yedeğe güvenli biçimde geri alır. Dosya işlem sonrası elle değiştirildiyse SHA-256 çakışması bildirir; zorlamak için force=true gerekir.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "entry_id": {"type": "string", "description": "İsteğe bağlı belirli günlük kayıt kimliği"},
+                "force": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "True iken SHA-256 uyuşmazlığı olsa bile mevcut dosyayı yedekleyip zorla geri alır",
+                },
+            },
         },
     },
 ]
 
 
 # ---------------------------------------------------------------------------
-# Güvenlik: izinli klasörler ve otomatik yedek
+# Güvenlik: izinli klasörler, otomatik yedek, dry_run ve günlük (B3)
 # ---------------------------------------------------------------------------
 
 PATH_KEYS = {
@@ -485,13 +557,63 @@ def validate_tool_paths(arguments: Dict[str, Any]) -> None:
 
 
 def backup_before_overwrite(filepath: str) -> Optional[str]:
-    """Var olan dosyanın üzerine yazılmadan önce '<ad>.efos-yedek<uzantı>' kopyasını alır."""
-    if not filepath or not os.path.isfile(filepath):
-        return None
-    stem, ext = os.path.splitext(filepath)
-    backup = f"{stem}.efos-yedek{ext}"
-    shutil.copy2(filepath, backup)
-    return backup
+    """Var olan dosyanın üzerine yazılmadan önce zaman damgalı EFOS yedeği alır."""
+    entry = default_backup_manager().create_backup(filepath)
+    return entry.path if entry else None
+
+
+def _is_dry_run(args: Dict[str, Any]) -> bool:
+    return bool(args.get("dry_run", False))
+
+
+def _dry_run_result(
+    tool: str,
+    target_path: str,
+    summary: Dict[str, Any],
+    *,
+    is_dir_target: bool = False,
+) -> Dict[str, Any]:
+    abs_target = os.path.abspath(target_path)
+    exists = os.path.isdir(abs_target) if is_dir_target else os.path.isfile(abs_target)
+    return {
+        "status": "dry_run",
+        "dry_run": True,
+        "tool": tool,
+        "target_path": abs_target,
+        "target_exists": exists,
+        "would_overwrite": exists and not is_dir_target,
+        "would_create_backup": exists and not is_dir_target,
+        "summary": summary,
+    }
+
+
+def _prepare_file_write(filepath: str) -> tuple[bool, Optional[str], Optional[str]]:
+    """Dosya yazımı öncesi (existed_before, pre_sha256, backup_path) hazırlar."""
+    _ensure_parent_dir(filepath)
+    existed = os.path.isfile(filepath)
+    pre_sha = file_sha256(filepath) if existed else None
+    backup = backup_before_overwrite(filepath) if existed else None
+    return existed, pre_sha, backup
+
+
+def _log_write(
+    *,
+    tool: str,
+    target_path: str,
+    existed_before: bool,
+    backup_path: Optional[str],
+    pre_sha256: Optional[str],
+    counts: Dict[str, int],
+) -> str:
+    entry = AgentJournal().record_write(
+        tool=tool,
+        target_path=target_path,
+        existed_before=existed_before,
+        backup_path=backup_path,
+        pre_sha256=pre_sha256,
+        counts=counts,
+    )
+    return entry.id
 
 
 def _ensure_parent_dir(filepath: str) -> None:
@@ -610,12 +732,21 @@ def _tool_excel_write(args: Dict[str, Any]) -> Dict[str, Any]:
     sheet_name = args.get("sheet_name", "Sayfa1")
     rows = args.get("rows")
     cell_updates = args.get("cell_updates") or {}
-    _ensure_parent_dir(filepath)
 
-    backup = None
-    if os.path.isfile(filepath):
+    row_count = len(rows) if rows is not None else 0
+    cell_count = sum(len(r) for r in rows) if rows is not None else 0
+    update_count = sum(1 for coord in cell_updates.keys() if parse_cell_ref(coord))
+
+    if _is_dry_run(args):
+        return _dry_run_result(
+            "excel_write",
+            filepath,
+            {"sheet": sheet_name, "rows": row_count, "cells_in_rows": cell_count, "cell_updates": update_count},
+        )
+
+    existed, pre_sha, backup = _prepare_file_write(filepath)
+    if existed:
         sheets = load_xlsx(filepath)
-        backup = backup_before_overwrite(filepath)
     else:
         sheets = [SheetData(name=sheet_name)]
 
@@ -645,7 +776,20 @@ def _tool_excel_write(args: Dict[str, Any]) -> Dict[str, Any]:
             target.cols = max(target.cols, c + 1)
 
     save_xlsx(sheets, filepath)
-    result: Dict[str, Any] = {"status": "saved", "filepath": filepath, "sheet": sheet_name}
+    entry_id = _log_write(
+        tool="excel_write",
+        target_path=filepath,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"rows": row_count, "cells": cell_count, "cell_updates": update_count},
+    )
+    result: Dict[str, Any] = {
+        "status": "saved",
+        "filepath": filepath,
+        "sheet": sheet_name,
+        "journal_entry_id": entry_id,
+    }
     if backup:
         result["backup_path"] = backup
     return result
@@ -660,24 +804,40 @@ def _tool_csv_to_excel(args: Dict[str, Any]) -> Dict[str, Any]:
     sheets = load_csv(input_csv)
     sh = sheets[0]
     sh.name = sheet_name
+    max_r = max((r for r, _ in sh.cells.keys()), default=-1) + 1
+    max_c = max((c for _, c in sh.cells.keys()), default=-1) + 1
+
+    if _is_dry_run(args):
+        return _dry_run_result("csv_to_excel", output_xlsx, {"rows": max_r, "cols": max_c})
+
     if bold_header:
         for (r, c), cell in sh.cells.items():
             if r == 0:
                 cell.bold = True
                 cell.bg_color = "#E2E8F0"
 
-    _ensure_parent_dir(output_xlsx)
+    existed, pre_sha, backup = _prepare_file_write(output_xlsx)
     save_xlsx([sh], output_xlsx)
-    max_r = max((r for r, _ in sh.cells.keys()), default=-1) + 1
-    max_c = max((c for _, c in sh.cells.keys()), default=-1) + 1
-    return {
+    entry_id = _log_write(
+        tool="csv_to_excel",
+        target_path=output_xlsx,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"rows": max_r, "cols": max_c},
+    )
+    result: Dict[str, Any] = {
         "status": "converted",
         "input_csv": input_csv,
         "output_xlsx": output_xlsx,
         "sheet_name": sheet_name,
         "rows": max_r,
         "cols": max_c,
+        "journal_entry_id": entry_id,
     }
+    if backup:
+        result["backup_path"] = backup
+    return result
 
 
 def _tool_excel_to_csv(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -689,6 +849,10 @@ def _tool_excel_to_csv(args: Dict[str, Any]) -> Dict[str, Any]:
 
     sheets = load_xlsx(input_xlsx)
     target = next((s for s in sheets if s.name == sheet_name), sheets[0]) if sheet_name else sheets[0]
+    cell_count = len(target.cells)
+
+    if _is_dry_run(args):
+        return _dry_run_result("excel_to_csv", output_csv, {"sheet_name": target.name, "cells": cell_count})
 
     export_sheet = SheetData(name=target.name, rows=target.rows, cols=target.cols)
     engine = FormulaEngine(lambda r, c: target.cells[(r, c)].raw if (r, c) in target.cells else "")
@@ -698,15 +862,27 @@ def _tool_excel_to_csv(args: Dict[str, Any]) -> Dict[str, Any]:
             val = format_display_value(engine.evaluate_cell(r, c))
         export_sheet.cells[(r, c)] = CellData(raw=val)
 
-    _ensure_parent_dir(output_csv)
+    existed, pre_sha, backup = _prepare_file_write(output_csv)
     save_csv(export_sheet, output_csv, delimiter=delimiter)
-    return {
+    entry_id = _log_write(
+        tool="excel_to_csv",
+        target_path=output_csv,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"cells": cell_count},
+    )
+    result: Dict[str, Any] = {
         "status": "converted",
         "input_xlsx": input_xlsx,
         "output_csv": output_csv,
         "sheet_name": target.name,
         "delimiter": delimiter,
+        "journal_entry_id": entry_id,
     }
+    if backup:
+        result["backup_path"] = backup
+    return result
 
 
 def _tool_word_read(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -727,22 +903,49 @@ def _tool_word_read(args: Dict[str, Any]) -> Dict[str, Any]:
 
 def _tool_word_write(args: Dict[str, Any]) -> Dict[str, Any]:
     filepath = args["filepath"]
-    _ensure_parent_dir(filepath)
-    backup_before_overwrite(filepath)
-    if args.get("html"):
-        save_html_to_docx(str(args["html"]), filepath)
-        return {"status": "saved", "filepath": filepath, "mode": "html"}
-
-    doc = Document()
-    if args.get("title"):
-        doc.add_heading(args["title"], level=1)
-    for para in args.get("paragraphs") or []:
-        doc.add_paragraph(str(para))
+    paragraphs = args.get("paragraphs") or []
     raw_tables = args.get("tables") or []
     if raw_tables and isinstance(raw_tables[0], list) and (
         not raw_tables[0] or not isinstance(raw_tables[0][0], list)
     ):
         raw_tables = [raw_tables]
+    has_html = bool(args.get("html"))
+    has_title = bool(args.get("title"))
+
+    counts = {
+        "paragraphs": len(paragraphs) + (1 if has_title else 0),
+        "tables": len(raw_tables),
+        "html_length": len(str(args["html"])) if has_html else 0,
+    }
+    if _is_dry_run(args):
+        return _dry_run_result("word_write", filepath, counts)
+
+    existed, pre_sha, backup = _prepare_file_write(filepath)
+    if has_html:
+        save_html_to_docx(str(args["html"]), filepath)
+        entry_id = _log_write(
+            tool="word_write",
+            target_path=filepath,
+            existed_before=existed,
+            backup_path=backup,
+            pre_sha256=pre_sha,
+            counts=counts,
+        )
+        res: Dict[str, Any] = {
+            "status": "saved",
+            "filepath": filepath,
+            "mode": "html",
+            "journal_entry_id": entry_id,
+        }
+        if backup:
+            res["backup_path"] = backup
+        return res
+
+    doc = Document()
+    if has_title:
+        doc.add_heading(args["title"], level=1)
+    for para in paragraphs:
+        doc.add_paragraph(str(para))
     for tbl in raw_tables:
         if not tbl:
             continue
@@ -752,7 +955,18 @@ def _tool_word_write(args: Dict[str, Any]) -> Dict[str, Any]:
             for c_idx, val in enumerate(row):
                 t.cell(r_idx, c_idx).text = str(val)
     doc.save(filepath)
-    return {"status": "saved", "filepath": filepath}
+    entry_id = _log_write(
+        tool="word_write",
+        target_path=filepath,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts=counts,
+    )
+    res = {"status": "saved", "filepath": filepath, "journal_entry_id": entry_id}
+    if backup:
+        res["backup_path"] = backup
+    return res
 
 
 def _replace_in_paragraph(paragraph, replacements: Dict[str, str]) -> int:
@@ -806,13 +1020,28 @@ def _tool_word_find_replace(args: Dict[str, Any]) -> Dict[str, Any]:
             for p in container.paragraphs:
                 total += _replace_in_paragraph(p, replacements)
 
-    _ensure_parent_dir(output_path)
-    backup = backup_before_overwrite(output_path)
+    if _is_dry_run(args):
+        return _dry_run_result(
+            "word_find_replace",
+            output_path,
+            {"replacements_planned": total, "rules": len(replacements)},
+        )
+
+    existed, pre_sha, backup = _prepare_file_write(output_path)
     doc.save(output_path)
+    entry_id = _log_write(
+        tool="word_find_replace",
+        target_path=output_path,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"replacements": total, "rules": len(replacements)},
+    )
     result: Dict[str, Any] = {
         "status": "updated",
         "filepath": output_path,
         "replacements_made": total,
+        "journal_entry_id": entry_id,
     }
     if backup:
         result["backup_path"] = backup
@@ -839,7 +1068,11 @@ def _tool_pptx_read(args: Dict[str, Any]) -> Dict[str, Any]:
 
 def _tool_pptx_write(args: Dict[str, Any]) -> Dict[str, Any]:
     filepath = args["filepath"]
-    _ensure_parent_dir(filepath)
+    raw_slides = args["slides"]
+
+    if _is_dry_run(args):
+        return _dry_run_result("pptx_write", filepath, {"slides": len(raw_slides)})
+
     theme_name = args.get("theme")
     theme_colors = SLIDE_THEMES.get(theme_name, {}) if theme_name else {}
 
@@ -855,11 +1088,27 @@ def _tool_pptx_write(args: Dict[str, Any]) -> Dict[str, Any]:
             accent_color=theme_colors.get("accent_color", "#2563EB"),
             image_path=item.get("image_path", ""),
         )
-        for item in args["slides"]
+        for item in raw_slides
     ]
-    backup_before_overwrite(filepath)
+    existed, pre_sha, backup = _prepare_file_write(filepath)
     save_pptx(slides, filepath)
-    return {"status": "saved", "filepath": filepath, "slide_count": len(slides)}
+    entry_id = _log_write(
+        tool="pptx_write",
+        target_path=filepath,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"slides": len(slides)},
+    )
+    res: Dict[str, Any] = {
+        "status": "saved",
+        "filepath": filepath,
+        "slide_count": len(slides),
+        "journal_entry_id": entry_id,
+    }
+    if backup:
+        res["backup_path"] = backup
+    return res
 
 
 def _tool_pdf_read_and_search(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -889,11 +1138,26 @@ def _tool_pdf_read_and_search(args: Dict[str, Any]) -> Dict[str, Any]:
 def _tool_pdf_write(args: Dict[str, Any]) -> Dict[str, Any]:
     filepath = args["filepath"]
     title = str(args.get("title") or "")
+    paragraphs = args.get("paragraphs") or []
+    tables = args.get("tables") or []
     html_content = args.get("html")
     if not html_content and args.get("markdown"):
         md_html = _markdown_to_basic_html(str(args["markdown"]))
         html_content = (f"<h1>{html_lib.escape(title)}</h1>\n" if title else "") + md_html
 
+    if _is_dry_run(args):
+        return _dry_run_result(
+            "pdf_write",
+            filepath,
+            {
+                "paragraphs": len(paragraphs),
+                "tables": len(tables),
+                "has_html": bool(html_content),
+                "landscape": bool(args.get("landscape", False)),
+            },
+        )
+
+    existed, pre_sha, backup = _prepare_file_write(filepath)
     page_count = create_pdf_document(
         output_path=filepath,
         title=title,
@@ -902,7 +1166,23 @@ def _tool_pdf_write(args: Dict[str, Any]) -> Dict[str, Any]:
         html_content=html_content,
         landscape=bool(args.get("landscape", False)),
     )
-    return {"status": "saved", "filepath": os.path.abspath(filepath), "page_count": page_count}
+    entry_id = _log_write(
+        tool="pdf_write",
+        target_path=filepath,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"pages": int(page_count), "paragraphs": len(paragraphs), "tables": len(tables)},
+    )
+    res: Dict[str, Any] = {
+        "status": "saved",
+        "filepath": os.path.abspath(filepath),
+        "page_count": page_count,
+        "journal_entry_id": entry_id,
+    }
+    if backup:
+        res["backup_path"] = backup
+    return res
 
 
 def _tool_pdf_metadata(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -910,9 +1190,28 @@ def _tool_pdf_metadata(args: Dict[str, Any]) -> Dict[str, Any]:
     updates = args.get("updates")
     if isinstance(updates, dict) and updates:
         out_path = args.get("output_path") or filepath
-        backup = backup_before_overwrite(out_path)
+        if _is_dry_run(args):
+            return _dry_run_result(
+                "pdf_metadata",
+                out_path,
+                {"updated_fields": len(updates)},
+            )
+        existed, pre_sha, backup = _prepare_file_write(out_path)
         meta = update_pdf_metadata(filepath, out_path, updates)
-        result = {"status": "updated", "filepath": os.path.abspath(out_path), "metadata": meta}
+        entry_id = _log_write(
+            tool="pdf_metadata",
+            target_path=out_path,
+            existed_before=existed,
+            backup_path=backup,
+            pre_sha256=pre_sha,
+            counts={"updated_fields": len(updates)},
+        )
+        result: Dict[str, Any] = {
+            "status": "updated",
+            "filepath": os.path.abspath(out_path),
+            "metadata": meta,
+            "journal_entry_id": entry_id,
+        }
         if backup:
             result["backup_path"] = backup
         return result
@@ -931,8 +1230,27 @@ def _tool_office_to_pdf(args: Dict[str, Any]) -> Dict[str, Any]:
     input_path = args.get("input_path")
 
     if input_paths:
+        if _is_dry_run(args):
+            return _dry_run_result("office_to_pdf", output_pdf, {"input_count": len(input_paths)})
+        existed, pre_sha, backup = _prepare_file_write(output_pdf)
         pages = images_to_pdf(list(input_paths), output_pdf)
-        return {"status": "converted", "output_pdf": os.path.abspath(output_pdf), "page_count": pages}
+        entry_id = _log_write(
+            tool="office_to_pdf",
+            target_path=output_pdf,
+            existed_before=existed,
+            backup_path=backup,
+            pre_sha256=pre_sha,
+            counts={"pages": int(pages), "inputs": len(input_paths)},
+        )
+        res: Dict[str, Any] = {
+            "status": "converted",
+            "output_pdf": os.path.abspath(output_pdf),
+            "page_count": pages,
+            "journal_entry_id": entry_id,
+        }
+        if backup:
+            res["backup_path"] = backup
+        return res
 
     if not input_path:
         raise ValueError("Dönüştürmek için 'input_path' veya 'input_paths' gerekli.")
@@ -940,7 +1258,18 @@ def _tool_office_to_pdf(args: Dict[str, Any]) -> Dict[str, Any]:
         raise FileNotFoundError(f"Kaynak dosya bulunamadı: {input_path}")
 
     ext = os.path.splitext(input_path)[1].lower()
+    supported = (
+        ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff",
+        ".docx", ".html", ".htm", ".md", ".txt", ".csv", ".log", ".json",
+    )
+    if ext not in supported:
+        raise ValueError(f"PDF'ye dönüştürme için desteklenmeyen uzantı: {ext}")
+
+    if _is_dry_run(args):
+        return _dry_run_result("office_to_pdf", output_pdf, {"input_count": 1, "source_ext": ext})
+
     title = os.path.splitext(os.path.basename(input_path))[0]
+    existed, pre_sha, backup = _prepare_file_write(output_pdf)
 
     if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"):
         pages = images_to_pdf([input_path], output_pdf)
@@ -955,20 +1284,30 @@ def _tool_office_to_pdf(args: Dict[str, Any]) -> Dict[str, Any]:
         with open(input_path, "r", encoding="utf-8", errors="replace") as f:
             md_text = f.read()
         pages = create_pdf_from_html(_markdown_to_basic_html(md_text), output_pdf, title=title, landscape=landscape)
-    elif ext in (".txt", ".csv", ".log", ".json"):
+    else:
         with open(input_path, "r", encoding="utf-8", errors="replace") as f:
             txt = f.read()
         body_html = f"<pre style='white-space: pre-wrap;'>{html_lib.escape(txt)}</pre>"
         pages = create_pdf_from_html(body_html, output_pdf, title=title, landscape=landscape)
-    else:
-        raise ValueError(f"PDF'ye dönüştürme için desteklenmeyen uzantı: {ext}")
 
-    return {
+    entry_id = _log_write(
+        tool="office_to_pdf",
+        target_path=output_pdf,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"pages": int(pages)},
+    )
+    res = {
         "status": "converted",
         "input_path": os.path.abspath(input_path),
         "output_pdf": os.path.abspath(output_pdf),
         "page_count": pages,
+        "journal_entry_id": entry_id,
     }
+    if backup:
+        res["backup_path"] = backup
+    return res
 
 
 def _make_snippet(text: str, needle: str, radius: int = 45) -> str:
@@ -1075,22 +1414,57 @@ def _tool_markdown_note(args: Dict[str, Any]) -> Dict[str, Any]:
     action = str(args.get("action", "read")).lower()
 
     if action == "write":
-        _ensure_parent_dir(filepath)
-        backup_before_overwrite(filepath)
         content = str(args.get("content", ""))
+        if _is_dry_run(args):
+            return _dry_run_result("markdown_note", filepath, {"action": "write", "characters": len(content)})
+        existed, pre_sha, backup = _prepare_file_write(filepath)
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(content)
-        return {"status": "saved", "filepath": os.path.abspath(filepath), "characters": len(content)}
+        entry_id = _log_write(
+            tool="markdown_note",
+            target_path=filepath,
+            existed_before=existed,
+            backup_path=backup,
+            pre_sha256=pre_sha,
+            counts={"characters": len(content)},
+        )
+        res: Dict[str, Any] = {
+            "status": "saved",
+            "filepath": os.path.abspath(filepath),
+            "characters": len(content),
+            "journal_entry_id": entry_id,
+        }
+        if backup:
+            res["backup_path"] = backup
+        return res
 
     if action == "append":
-        _ensure_parent_dir(filepath)
         addition = str(args.get("content", ""))
+        if _is_dry_run(args):
+            return _dry_run_result("markdown_note", filepath, {"action": "append", "added_characters": len(addition)})
+        existed, pre_sha, backup = _prepare_file_write(filepath)
         prefix = ""
-        if os.path.isfile(filepath) and os.path.getsize(filepath) > 0:
+        if existed and os.path.getsize(filepath) > 0:
             prefix = "\n"
         with open(filepath, "a", encoding="utf-8") as f:
             f.write(prefix + addition)
-        return {"status": "appended", "filepath": os.path.abspath(filepath), "added_characters": len(addition)}
+        entry_id = _log_write(
+            tool="markdown_note",
+            target_path=filepath,
+            existed_before=existed,
+            backup_path=backup,
+            pre_sha256=pre_sha,
+            counts={"added_characters": len(addition)},
+        )
+        res = {
+            "status": "appended",
+            "filepath": os.path.abspath(filepath),
+            "added_characters": len(addition),
+            "journal_entry_id": entry_id,
+        }
+        if backup:
+            res["backup_path"] = backup
+        return res
 
     if not os.path.isfile(filepath):
         raise FileNotFoundError(f"Not dosyası bulunamadı: {filepath}")
@@ -1136,7 +1510,6 @@ def _tool_image_office_tool(args: Dict[str, Any]) -> Dict[str, Any]:
         output_path = args.get("output_path")
         if not output_path:
             raise ValueError(f"'{action}' işlemi için 'output_path' gerekli.")
-        _ensure_parent_dir(output_path)
 
         working = img.copy()
         if action == "resize":
@@ -1147,17 +1520,33 @@ def _tool_image_office_tool(args: Dict[str, Any]) -> Dict[str, Any]:
         fmt = str(args.get("target_format") or os.path.splitext(output_path)[1].lstrip(".") or orig_fmt or "PNG").upper()
         if fmt == "JPG":
             fmt = "JPEG"
-        quality = int(args.get("quality", 90))
+        new_w, new_h = working.size
 
+        if _is_dry_run(args):
+            return _dry_run_result(
+                "image_office_tool",
+                output_path,
+                {"action": action, "format": fmt, "original_size": [orig_w, orig_h], "new_size": [new_w, new_h]},
+            )
+
+        quality = int(args.get("quality", 90))
         save_kwargs: Dict[str, Any] = {}
         if fmt in ("JPEG", "PDF"):
             working = working.convert("RGB")
         if fmt in ("JPEG", "WEBP"):
             save_kwargs["quality"] = quality
 
+        existed, pre_sha, backup = _prepare_file_write(output_path)
         working.save(output_path, format=fmt, **save_kwargs)
-        new_w, new_h = working.size
-        return {
+        entry_id = _log_write(
+            tool="image_office_tool",
+            target_path=output_path,
+            existed_before=existed,
+            backup_path=backup,
+            pre_sha256=pre_sha,
+            counts={"width": new_w, "height": new_h},
+        )
+        res: Dict[str, Any] = {
             "status": action,
             "input_path": os.path.abspath(input_path),
             "output_path": os.path.abspath(output_path),
@@ -1165,27 +1554,264 @@ def _tool_image_office_tool(args: Dict[str, Any]) -> Dict[str, Any]:
             "original_size": [orig_w, orig_h],
             "new_size": [new_w, new_h],
             "size_bytes": os.path.getsize(output_path),
+            "journal_entry_id": entry_id,
         }
+        if backup:
+            res["backup_path"] = backup
+        return res
 
 
 def _tool_pdf_merge(args: Dict[str, Any]) -> Dict[str, Any]:
-    _ensure_parent_dir(args["output_path"])
-    return {
+    input_paths = list(args["input_paths"])
+    output_path = args["output_path"]
+    if _is_dry_run(args):
+        total = 0
+        for p in input_paths:
+            r = PdfDocumentReader(p)
+            try:
+                total += r.page_count
+            finally:
+                r.close()
+        return _dry_run_result("pdf_merge", output_path, {"input_files": len(input_paths), "total_pages": total})
+
+    existed, pre_sha, backup = _prepare_file_write(output_path)
+    total_pages = merge_pdfs(input_paths, output_path)
+    entry_id = _log_write(
+        tool="pdf_merge",
+        target_path=output_path,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"input_files": len(input_paths), "pages": int(total_pages)},
+    )
+    res: Dict[str, Any] = {
         "status": "merged",
-        "output_path": args["output_path"],
-        "total_pages": merge_pdfs(args["input_paths"], args["output_path"]),
+        "output_path": output_path,
+        "total_pages": total_pages,
+        "journal_entry_id": entry_id,
     }
+    if backup:
+        res["backup_path"] = backup
+    return res
 
 
 def _tool_pdf_split(args: Dict[str, Any]) -> Dict[str, Any]:
-    _ensure_parent_dir(args["output_path"])
-    return {
+    input_path = args["input_path"]
+    output_path = args["output_path"]
+    start_page = int(args["start_page"])
+    end_page = int(args["end_page"])
+    if _is_dry_run(args):
+        planned = max(0, end_page - start_page + 1)
+        return _dry_run_result("pdf_split", output_path, {"start_page": start_page, "end_page": end_page, "pages": planned})
+
+    existed, pre_sha, backup = _prepare_file_write(output_path)
+    extracted = split_pdf(input_path, output_path, start_page, end_page)
+    entry_id = _log_write(
+        tool="pdf_split",
+        target_path=output_path,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"pages": int(extracted)},
+    )
+    res: Dict[str, Any] = {
         "status": "split",
-        "output_path": args["output_path"],
-        "extracted_pages": split_pdf(
-            args["input_path"], args["output_path"], int(args["start_page"]), int(args["end_page"])
-        ),
+        "output_path": output_path,
+        "extracted_pages": extracted,
+        "journal_entry_id": entry_id,
     }
+    if backup:
+        res["backup_path"] = backup
+    return res
+
+
+def _tool_pdf_rotate(args: Dict[str, Any]) -> Dict[str, Any]:
+    input_path = args["input_path"]
+    output_path = args["output_path"]
+    angle = int(args["angle"])
+    pages = args.get("pages")
+    if _is_dry_run(args):
+        r = PdfDocumentReader(input_path)
+        try:
+            cnt = len(pages) if pages else r.page_count
+        finally:
+            r.close()
+        return _dry_run_result("pdf_rotate", output_path, {"angle": angle, "pages": cnt})
+
+    existed, pre_sha, backup = _prepare_file_write(output_path)
+    rotated = rotate_pdf(input_path, output_path, angle, pages)
+    entry_id = _log_write(
+        tool="pdf_rotate",
+        target_path=output_path,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"pages": int(rotated)},
+    )
+    res: Dict[str, Any] = {
+        "status": "rotated",
+        "output_path": os.path.abspath(output_path),
+        "rotated_pages": rotated,
+        "journal_entry_id": entry_id,
+    }
+    if backup:
+        res["backup_path"] = backup
+    return res
+
+
+def _tool_pdf_to_images(args: Dict[str, Any]) -> Dict[str, Any]:
+    input_path = args["input_path"]
+    output_dir = args["output_dir"]
+    pages = args.get("pages")
+    scale = float(args.get("scale", 2.0))
+    image_format = str(args.get("image_format", "PNG"))
+
+    if _is_dry_run(args):
+        r = PdfDocumentReader(input_path)
+        try:
+            cnt = len(pages) if pages else r.page_count
+        finally:
+            r.close()
+        return _dry_run_result(
+            "pdf_to_images",
+            output_dir,
+            {"pages": cnt, "image_format": image_format},
+            is_dir_target=True,
+        )
+
+    existed = os.path.isdir(output_dir)
+    imgs = pdf_to_images(
+        input_path,
+        output_dir,
+        pages=pages,
+        scale=scale,
+        image_format=image_format,
+    )
+    entry_id = _log_write(
+        tool="pdf_to_images",
+        target_path=output_dir,
+        existed_before=existed,
+        backup_path=None,
+        pre_sha256=None,
+        counts={"images": len(imgs)},
+    )
+    return {
+        "status": "rendered",
+        "output_dir": os.path.abspath(output_dir),
+        "images": imgs,
+        "journal_entry_id": entry_id,
+    }
+
+
+def _tool_zip_extract(args: Dict[str, Any]) -> Dict[str, Any]:
+    archive_path = args["archive_path"]
+    output_dir = args["output_dir"]
+    members = args.get("members")
+    pattern = args.get("pattern")
+    password = args.get("password")
+    overwrite = bool(args.get("overwrite", True))
+
+    if _is_dry_run(args):
+        listed = list_archive(archive_path)
+        entries = listed.get("entries", [])
+        matched = 0
+        member_set = set(members) if members else None
+        for ent in entries:
+            name = ent.get("name", "")
+            if member_set is not None and name not in member_set:
+                continue
+            if pattern and not fnmatch.fnmatch(name, pattern):
+                continue
+            matched += 1
+        return _dry_run_result(
+            "zip_extract",
+            output_dir,
+            {"planned_files": matched},
+            is_dir_target=True,
+        )
+
+    existed = os.path.isdir(output_dir)
+    res = extract_archive(
+        archive_path,
+        output_dir,
+        members=members,
+        pattern=pattern,
+        password=password,
+        overwrite=overwrite,
+    )
+    entry_id = _log_write(
+        tool="zip_extract",
+        target_path=output_dir,
+        existed_before=existed,
+        backup_path=None,
+        pre_sha256=None,
+        counts={"extracted_count": int(res.get("extracted_count", 0))},
+    )
+    res["journal_entry_id"] = entry_id
+    return res
+
+
+def _tool_zip_create(args: Dict[str, Any]) -> Dict[str, Any]:
+    source_paths = list(args["source_paths"])
+    output_zip = args["output_zip"]
+    exclude_patterns = args.get("exclude_patterns")
+    compression = str(args.get("compression", "deflated"))
+
+    if _is_dry_run(args):
+        return _dry_run_result(
+            "zip_create",
+            output_zip,
+            {"source_count": len(source_paths), "compression": compression},
+        )
+
+    existed, pre_sha, backup = _prepare_file_write(output_zip)
+    res = create_zip(
+        source_paths,
+        output_zip,
+        exclude_patterns=exclude_patterns,
+        compression=compression,
+    )
+    entry_id = _log_write(
+        tool="zip_create",
+        target_path=output_zip,
+        existed_before=existed,
+        backup_path=backup,
+        pre_sha256=pre_sha,
+        counts={"file_count": int(res.get("file_count", 0))},
+    )
+    res["journal_entry_id"] = entry_id
+    if backup:
+        res["backup_path"] = backup
+    return res
+
+
+def _tool_agent_log_list(args: Dict[str, Any]) -> Dict[str, Any]:
+    limit = int(args.get("limit", 20))
+    journal = AgentJournal()
+    entries = journal.read_entries(limit=limit)
+    return {
+        "journal_path": journal.journal_path,
+        "count": len(entries),
+        "entries": [e.to_dict() for e in entries],
+    }
+
+
+def _tool_undo_last(args: Dict[str, Any]) -> Dict[str, Any]:
+    entry_id = args.get("entry_id")
+    force = bool(args.get("force", False))
+    journal = AgentJournal()
+    # Güvenlik: geri alınacak hedef dosya da izinli klasörler içinde olmalı
+    candidate = None
+    if entry_id:
+        for ent in journal.read_entries():
+            if ent.id == entry_id and ent.kind == "write":
+                candidate = ent
+                break
+    else:
+        candidate = journal.latest_undoable()
+    if candidate is not None and candidate.target_path:
+        check_path_allowed(candidate.target_path)
+    return journal.undo_last(entry_id=entry_id, force=force)
 
 
 TOOL_HANDLERS = {
@@ -1202,44 +1828,18 @@ TOOL_HANDLERS = {
     "pdf_write": _tool_pdf_write,
     "pdf_merge": _tool_pdf_merge,
     "pdf_split": _tool_pdf_split,
-    "pdf_rotate": lambda a: {
-        "status": "rotated",
-        "output_path": os.path.abspath(a["output_path"]),
-        "rotated_pages": rotate_pdf(
-            a["input_path"], a["output_path"], int(a["angle"]), a.get("pages")
-        ),
-    },
-    "pdf_to_images": lambda a: {
-        "status": "rendered",
-        "output_dir": os.path.abspath(a["output_dir"]),
-        "images": pdf_to_images(
-            a["input_path"],
-            a["output_dir"],
-            pages=a.get("pages"),
-            scale=float(a.get("scale", 2.0)),
-            image_format=str(a.get("image_format", "PNG")),
-        ),
-    },
+    "pdf_rotate": _tool_pdf_rotate,
+    "pdf_to_images": _tool_pdf_to_images,
     "pdf_metadata": _tool_pdf_metadata,
-    "zip_extract": lambda a: extract_archive(
-        a["archive_path"],
-        a["output_dir"],
-        members=a.get("members"),
-        pattern=a.get("pattern"),
-        password=a.get("password"),
-        overwrite=bool(a.get("overwrite", True)),
-    ),
-    "zip_create": lambda a: create_zip(
-        a["source_paths"],
-        a["output_zip"],
-        exclude_patterns=a.get("exclude_patterns"),
-        compression=str(a.get("compression", "deflated")),
-    ),
+    "zip_extract": _tool_zip_extract,
+    "zip_create": _tool_zip_create,
     "zip_list": lambda a: list_archive(a["archive_path"]),
     "office_to_pdf": _tool_office_to_pdf,
     "office_search_folder": _tool_office_search_folder,
     "markdown_note": _tool_markdown_note,
     "image_office_tool": _tool_image_office_tool,
+    "agent_log_list": _tool_agent_log_list,
+    "undo_last": _tool_undo_last,
 }
 
 

@@ -6,7 +6,9 @@ from datetime import datetime
 import json
 import os
 import sys
+import tempfile
 from typing import List, Optional
+import uuid
 
 # "EFOS-Ofis.exe --mcp" veya klasör sürümündeki "efos-mcp.exe": arayüz açmadan
 # MCP sunucusu olarak çalış (Antigravity için)
@@ -17,7 +19,7 @@ if __name__ == "__main__" and ("--mcp" in sys.argv[1:] or _EXE_NAME.startswith("
     serve_stdio()
     raise SystemExit(0)
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -40,10 +42,23 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.agent_journal import AgentJournal
 from core.archive_engine import create_zip, extract_archive
+from core.backup_manager import (
+    DEFAULT_AUTOSAVE_INTERVAL_MS,
+    DEFAULT_RETENTION_DAYS,
+    DESKTOP_BACKUP_COOLDOWN_SECONDS,
+    DESKTOP_BACKUP_MAX_PER_FILE,
+    RecoveryDraft,
+    RecoveryManager,
+    default_backup_manager,
+)
+from core.docx_engine import save_html_to_docx
 from core.pdf_engine import merge_pdfs
+from core.pptx_engine import save_pptx
 from core.template_vault import TemplateVault
-from core.workspace_store import WorkspaceStore, has_backup_for
+from core.workspace_store import WorkspaceStore
+from core.xlsx_engine import save_xlsx
 from mcp_server.register_antigravity import (
     build_mcp_entry,
     default_allowed_dirs,
@@ -60,6 +75,12 @@ from ui.pdf_viewer import PdfViewerTab
 from ui.sheet_editor import SpreadsheetEditorTab
 from ui.slide_editor import SlideEditorTab
 from ui.theme import build_stylesheet, doc_accent, theme_palette
+from ui.trust_dialogs import (
+    AgentJournalDialog,
+    BackupTimelineDialog,
+    CrashRecoveryDialog,
+    confirm_and_undo_agent_action,
+)
 
 
 APP_VERSION = "2.4.0"
@@ -165,6 +186,9 @@ class EfosOfisWindow(QMainWindow):
         self,
         state_dir: Optional[str] = None,
         restore_session: bool = True,
+        *,
+        autosave_interval_ms: int = DEFAULT_AUTOSAVE_INTERVAL_MS,
+        check_recovery: Optional[bool] = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("EFOS-Ofis — Belge, Tablo, Sunu, PDF ve Antigravity")
@@ -173,6 +197,10 @@ class EfosOfisWindow(QMainWindow):
 
         self.store = WorkspaceStore(state_dir=state_dir)
         self.vault = TemplateVault(self.store.template_dir)
+        self.backups = default_backup_manager()
+        self.recovery = RecoveryManager(self.store.state_dir)
+        self.journal = AgentJournal(state_dir=self.store.state_dir, backup_manager=self.backups)
+        self._journal_mtime_ns: int = -1
         self._dark_mode = self.store.dark_mode
         self._density = self.store.density
 
@@ -197,14 +225,31 @@ class EfosOfisWindow(QMainWindow):
         central_lay.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
 
-        # Zenginleştirilmiş durum çubuğu (B8-Çekirdek)
+        # Zenginleştirilmiş durum çubuğu (B8-Çekirdek + B3 + B4 + B5)
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
+
+        self.selection_stats_label = QLabel("")
+        self.selection_stats_label.setObjectName("mutedLabel")
+        self.selection_stats_label.setVisible(False)
+        self.status_bar.addPermanentWidget(self.selection_stats_label)
+
+        self.agent_status_btn = QPushButton("")
+        self.agent_status_btn.setObjectName("statusLink")
+        self.agent_status_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.agent_status_btn.setVisible(False)
+        self.agent_status_btn.clicked.connect(self.undo_last_agent_action)
+        self.status_bar.addPermanentWidget(self.agent_status_btn)
+
         self.save_status_label = QLabel("Ev Ekranı")
         self.save_status_label.setObjectName("mutedLabel")
-        self.backup_status_label = QLabel("")
-        self.backup_status_label.setObjectName("statusOk")
         self.status_bar.addPermanentWidget(self.save_status_label)
+
+        self.backup_status_label = QPushButton("")
+        self.backup_status_label.setObjectName("statusMutedLink")
+        self.backup_status_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.backup_status_label.setVisible(False)
+        self.backup_status_label.clicked.connect(self.open_backup_timeline)
         self.status_bar.addPermanentWidget(self.backup_status_label)
 
         self._register_actions()
@@ -244,6 +289,32 @@ class EfosOfisWindow(QMainWindow):
         if restored_count == 0:
             self.tabs.setCurrentWidget(self.home_tab)
         self._on_tab_changed(self.tabs.currentIndex())
+
+        # B4: Açılışta 14 günden eski EFOS yedek/kurtarma dosyalarını sessizce temizle
+        try:
+            self.backups.cleanup_expired_backups(
+                self._tracked_backup_dirs(),
+                recovery_dir=self.recovery.recovery_dir,
+                max_age_days=DEFAULT_RETENTION_DAYS,
+            )
+        except Exception:
+            pass
+
+        # B4: Varsayılan 3 dakikada bir değiştirilmiş sekmeler için Kurtarma taslağı al
+        self._recovery_timer = QTimer(self)
+        self._recovery_timer.timeout.connect(self.save_recovery_snapshots)
+        if autosave_interval_ms > 0:
+            self._recovery_timer.start(autosave_interval_ms)
+
+        # B3: Ajan işlem günlüğündeki yeni yazmaları mtime kontrolüyle durum çubuğuna yansıt
+        self._agent_poll_timer = QTimer(self)
+        self._agent_poll_timer.timeout.connect(self.refresh_agent_status)
+        self._agent_poll_timer.start(5000)
+        self.refresh_agent_status(force=True)
+
+        should_check_recovery = restore_session if check_recovery is None else bool(check_recovery)
+        if should_check_recovery and self.recovery.list_recoverable():
+            QTimer.singleShot(0, self.prompt_crash_recovery)
 
         if restored_count:
             extra = f" ({missing_count} dosya bulunamadı)" if missing_count else ""
@@ -400,6 +471,30 @@ class EfosOfisWindow(QMainWindow):
             icon_name="download", scopes=("sheet",),
             keywords=("çevir", "csv", "dışa aktar"),
         ))
+        reg.register(ActionSpec(
+            id="sheet.autofit", title="Sütun Genişliklerini Sığdır", category="Tablo",
+            handler=lambda: self._call_active(SpreadsheetEditorTab, "autofit_columns"),
+            icon_name="columns-3", scopes=("sheet",),
+            keywords=("sütun", "genişlik", "sığdır", "otomatik"),
+        ))
+        reg.register(ActionSpec(
+            id="sheet.fmt_tl", title="Sayı Biçimi: TL (1.250,50 ₺)", category="Tablo",
+            handler=lambda: self._call_active_arg(SpreadsheetEditorTab, "apply_display_format", "tl"),
+            icon_name="sheet", scopes=("sheet",),
+            keywords=("tl", "para", "biçim", "tutar", "lira"),
+        ))
+        reg.register(ActionSpec(
+            id="sheet.fmt_iban", title="Sayı Biçimi: IBAN (4'lü grup)", category="Tablo",
+            handler=lambda: self._call_active_arg(SpreadsheetEditorTab, "apply_display_format", "iban"),
+            icon_name="sheet", scopes=("sheet",),
+            keywords=("iban", "hesap", "biçim", "banka"),
+        ))
+        reg.register(ActionSpec(
+            id="sheet.fmt_tckn", title="Sayı Biçimi: TCKN (Maskeli)", category="Tablo",
+            handler=lambda: self._call_active_arg(SpreadsheetEditorTab, "apply_display_format", "tckn"),
+            icon_name="sheet", scopes=("sheet",),
+            keywords=("tckn", "kimlik", "maske", "biçim"),
+        ))
 
         # Sunu (.pptx) bağlamsal eylemler
         reg.register(ActionSpec(
@@ -463,6 +558,26 @@ class EfosOfisWindow(QMainWindow):
             keywords=("mcp", "antigravity", "ajan", "bağlan"),
             tooltip="Antigravity'ye bağlan (MCP kurulumu)",
         ))
+        reg.register(ActionSpec(
+            id="tools.agent_undo", title="Son Ajan İşlemini Geri Al…", category="Güvenlik",
+            handler=self.undo_last_agent_action, icon_name="undo-2",
+            keywords=("ajan", "mcp", "geri al", "undo", "sha256"),
+        ))
+        reg.register(ActionSpec(
+            id="tools.agent_log", title="Ajan İşlem Günlüğü (MCP)…", category="Güvenlik",
+            handler=self.open_agent_journal, icon_name="history",
+            keywords=("ajan", "mcp", "günlük", "log", "geçmiş"),
+        ))
+        reg.register(ActionSpec(
+            id="tools.backup_timeline", title="Yedek Geçmişi ve Geri Yükleme…", category="Güvenlik",
+            handler=self.open_backup_timeline, icon_name="history",
+            keywords=("yedek", "zaman çizelgesi", "geri dön", "sürüm"),
+        ))
+        reg.register(ActionSpec(
+            id="tools.backup_cleanup", title="Yedekleri Temizle…", category="Güvenlik",
+            handler=self.cleanup_backups_interactive, icon_name="trash-2",
+            keywords=("yedek", "temizle", "14 gün", "eski"),
+        ))
 
         # Görünüm
         reg.register(ActionSpec(
@@ -500,6 +615,11 @@ class EfosOfisWindow(QMainWindow):
         if isinstance(w, cls) and hasattr(w, method_name):
             getattr(w, method_name)()
 
+    def _call_active_arg(self, cls, method_name: str, arg) -> None:
+        w = self.tabs.currentWidget()
+        if isinstance(w, cls) and hasattr(w, method_name):
+            getattr(w, method_name)(arg)
+
     def _build_menu_and_toolbar(self) -> None:
         menubar = self.menuBar()
         file_menu = menubar.addMenu("Dosya")
@@ -516,6 +636,9 @@ class EfosOfisWindow(QMainWindow):
 
         tools_menu = menubar.addMenu("Araçlar")
         for aid in ("tools.merge_pdf", "tools.zip_extract", "tools.zip_create"):
+            tools_menu.addAction(self.actions.create_qaction(aid, self))
+        tools_menu.addSeparator()
+        for aid in ("tools.backup_timeline", "tools.backup_cleanup", "tools.agent_undo", "tools.agent_log"):
             tools_menu.addAction(self.actions.create_qaction(aid, self))
         tools_menu.addSeparator()
         tools_menu.addAction(self.actions.create_qaction("tools.antigravity", self))
@@ -586,6 +709,8 @@ class EfosOfisWindow(QMainWindow):
         }.get(type(widget).__name__, "file-text")
 
     def _register_tab(self, widget: QWidget, closable: bool = True) -> None:
+        if not hasattr(widget, "_recovery_slot_id"):
+            widget._recovery_slot_id = uuid.uuid4().hex[:12]
         idx = self.tabs.addTab(widget, widget.display_title())
         scope = self.widget_scope(widget)
         self.tabs.setTabIcon(idx, icons.icon(self._tab_icon_name(widget), doc_accent(scope, self._dark_mode)))
@@ -596,6 +721,17 @@ class EfosOfisWindow(QMainWindow):
         self.tabs.setCurrentIndex(idx)
         widget.modified_changed.connect(lambda _=False, w=widget: self._on_widget_modified(w))
         widget.status_message.connect(self.status_bar.showMessage)
+        if isinstance(widget, SpreadsheetEditorTab):
+            widget.selection_stats_changed.connect(
+                lambda txt, w=widget: self._on_sheet_selection_stats(w, txt)
+            )
+
+    def _on_sheet_selection_stats(self, widget: QWidget, text: str) -> None:
+        if widget is not self.tabs.currentWidget():
+            return
+        show = bool(text) and text != "Hazır"
+        self.selection_stats_label.setText(text if show else "")
+        self.selection_stats_label.setVisible(show)
 
     def _on_widget_modified(self, widget: QWidget) -> None:
         self._refresh_tab_title(widget)
@@ -629,15 +765,24 @@ class EfosOfisWindow(QMainWindow):
     def _update_status_indicators(self) -> None:
         w = self.tabs.currentWidget()
         scope = self.widget_scope(w)
+        if scope == "sheet" and isinstance(w, SpreadsheetEditorTab):
+            txt = w.summary_label.text()
+            show_stats = bool(txt) and txt != "Hazır"
+            self.selection_stats_label.setText(txt if show_stats else "")
+            self.selection_stats_label.setVisible(show_stats)
+        else:
+            self.selection_stats_label.setText("")
+            self.selection_stats_label.setVisible(False)
+
+        backup_cnt = 0
         if w is None or scope == "home":
             self.save_status_label.setText("Ev Ekranı")
             self.save_status_label.setObjectName("mutedLabel")
-            self.backup_status_label.setText("")
         elif scope == "pdf":
             self.save_status_label.setText("PDF · Salt okunur")
             self.save_status_label.setObjectName("mutedLabel")
             fp = getattr(w, "filepath", None)
-            self.backup_status_label.setText("Yedek var" if has_backup_for(fp) else "")
+            backup_cnt = self.backups.backup_count(fp)
         else:
             fp = getattr(w, "filepath", None)
             last_saved = getattr(w, "_last_saved_at", None)
@@ -653,7 +798,19 @@ class EfosOfisWindow(QMainWindow):
             else:
                 self.save_status_label.setText("Yeni belge")
                 self.save_status_label.setObjectName("mutedLabel")
-            self.backup_status_label.setText("Yedek var" if has_backup_for(fp) else "")
+            backup_cnt = self.backups.backup_count(fp)
+
+        if backup_cnt > 0:
+            self.backup_status_label.setText("Yedek var")
+            self.backup_status_label.setToolTip(
+                f"{backup_cnt} yedek bulundu — zaman çizelgesini açmak için tıklayın"
+            )
+            self.backup_status_label.setVisible(True)
+        else:
+            self.backup_status_label.setText("")
+            self.backup_status_label.setToolTip("")
+            self.backup_status_label.setVisible(False)
+
         self.save_status_label.style().unpolish(self.save_status_label)
         self.save_status_label.style().polish(self.save_status_label)
 
@@ -876,6 +1033,212 @@ class EfosOfisWindow(QMainWindow):
         dlg = _AntigravityDialog(self)
         dlg.exec()
 
+    # ---- B3: Ajan İşlem Günlüğü ve Güvenli Geri Alma ----
+
+    def refresh_agent_status(self, *, force: bool = False) -> None:
+        """Durum çubuğundaki 'Son ajan işlemi · Geri al' bağlantısını mtime denetimiyle günceller."""
+        jp = self.journal.journal_path
+        mtime_ns = -1
+        if os.path.isfile(jp):
+            try:
+                mtime_ns = os.stat(jp).st_mtime_ns
+            except OSError:
+                mtime_ns = -1
+        if not force and mtime_ns == self._journal_mtime_ns:
+            return
+        self._journal_mtime_ns = mtime_ns
+        latest = self.journal.latest_undoable()
+        if latest is not None:
+            self.agent_status_btn.setText("Son ajan işlemi · Geri al")
+            self.agent_status_btn.setToolTip(
+                f"{latest.tool}: {latest.target_name} ({latest.timestamp.replace('T', ' ')}) — geri almak için tıklayın"
+            )
+            self.agent_status_btn.setVisible(True)
+        else:
+            self.agent_status_btn.setText("")
+            self.agent_status_btn.setToolTip("")
+            self.agent_status_btn.setVisible(False)
+
+    def _reload_open_tab_by_path(self, filepath: str) -> None:
+        idx = self._find_open_tab(filepath)
+        if idx is None:
+            return
+        w = self.tabs.widget(idx)
+        if os.path.isfile(filepath) and hasattr(w, "load_file"):
+            try:
+                w.load_file(filepath)
+                self._refresh_tab_title(w)
+                self._update_status_indicators()
+            except Exception:
+                pass
+
+    def undo_last_agent_action(self) -> None:
+        confirm_and_undo_agent_action(
+            self,
+            self.journal,
+            reload_callback=self._reload_open_tab_by_path,
+        )
+        self.refresh_agent_status(force=True)
+        self._update_status_indicators()
+
+    def open_agent_journal(self) -> None:
+        dlg = AgentJournalDialog(
+            self.journal,
+            parent=self,
+            reload_callback=self._reload_open_tab_by_path,
+        )
+        dlg.exec()
+        self.refresh_agent_status(force=True)
+        self._update_status_indicators()
+
+    # ---- B4: Yedek Zaman Çizelgesi, 14 Gün Temizlik ve Çökme Kurtarma ----
+
+    def _tracked_backup_dirs(self) -> List[str]:
+        dirs: List[str] = []
+        for entry in self.store.get_recent_files():
+            d = os.path.dirname(entry.path)
+            if d:
+                dirs.append(d)
+        for p in self.open_filepaths():
+            d = os.path.dirname(p)
+            if d:
+                dirs.append(d)
+        return dirs
+
+    def open_backup_timeline(self) -> None:
+        w = self.tabs.currentWidget()
+        fp = getattr(w, "filepath", None) if w is not None else None
+        dlg = BackupTimelineDialog(
+            fp,
+            self.backups,
+            self._tracked_backup_dirs(),
+            self.recovery.recovery_dir,
+            parent=self,
+            reload_callback=self._reload_open_tab_by_path,
+        )
+        dlg.exec()
+        self._update_status_indicators()
+
+    def cleanup_backups_interactive(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Yedekleri Temizle",
+            f"İzlenen klasörlerdeki ve kurtarma alanındaki {DEFAULT_RETENTION_DAYS} günden eski "
+            "EFOS yedek dosyaları (.efos-yedek.*) temizlensin mi?\n"
+            "(Yalnızca EFOS'un oluşturduğu yedekler silinir; belgelerinize dokunulmaz.)",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        res = self.backups.cleanup_expired_backups(
+            self._tracked_backup_dirs(),
+            recovery_dir=self.recovery.recovery_dir,
+            max_age_days=DEFAULT_RETENTION_DAYS,
+        )
+        self._update_status_indicators()
+        self.status_bar.showMessage(
+            f"Yedek temizliği tamamlandı: {res['deleted_count']} eski EFOS yedeği kaldırıldı."
+        )
+
+    def save_recovery_snapshots(self) -> int:
+        """Değiştirilmiş açık sekmelerin kurtarma kopyalarını %APPDATA%\\EFOS-Ofis\\Kurtarma altına yazar."""
+        written = 0
+        for i in range(self.tabs.count()):
+            w = self.tabs.widget(i)
+            if w is None or w is self.home_tab or isinstance(w, PdfViewerTab):
+                continue
+            slot = getattr(w, "_recovery_slot_id", None)
+            if not slot:
+                slot = uuid.uuid4().hex[:12]
+                w._recovery_slot_id = slot
+            if not getattr(w, "is_modified", False):
+                continue
+            try:
+                if isinstance(w, DocumentEditorTab):
+                    draft = self.recovery.draft_path_for(slot, ".docx")
+                    save_html_to_docx(
+                        w.editor.toHtml(),
+                        draft,
+                        source_path=w._source_path,
+                        object_token=w._object_token,
+                    )
+                    kind = "doc"
+                elif isinstance(w, SpreadsheetEditorTab):
+                    draft = self.recovery.draft_path_for(slot, ".xlsx")
+                    save_xlsx(w.collect_sheets(), draft, source_path=w._source_path)
+                    kind = "sheet"
+                elif isinstance(w, SlideEditorTab):
+                    draft = self.recovery.draft_path_for(slot, ".pptx")
+                    save_pptx(w.slides, draft, source_path=w._source_path)
+                    kind = "slide"
+                elif isinstance(w, NotesEditorTab):
+                    draft = self.recovery.draft_path_for(slot, ".md")
+                    with open(draft, "w", encoding="utf-8") as f:
+                        f.write(w.editor.toPlainText())
+                    kind = "notes"
+                else:
+                    continue
+                self.recovery.write_meta(
+                    slot,
+                    kind=kind,
+                    title=w.display_title().rstrip("*"),
+                    original_path=getattr(w, "filepath", None),
+                    draft_path=draft,
+                )
+                written += 1
+            except Exception:
+                continue
+        return written
+
+    def recover_draft(self, draft: RecoveryDraft) -> Optional[QWidget]:
+        """Bir kurtarma taslağını yeni değiştirilmiş sekme olarak geri yükler."""
+        if not os.path.isfile(draft.draft_path):
+            return None
+        try:
+            if draft.kind == "doc":
+                tab = self.new_document(draft.draft_path)
+            elif draft.kind == "sheet":
+                tab = self.new_spreadsheet(draft.draft_path)
+            elif draft.kind == "slide":
+                tab = self.new_presentation(draft.draft_path)
+            elif draft.kind == "notes":
+                tab = self.new_note(draft.draft_path)
+            else:
+                return None
+        except Exception:
+            return None
+        tab.filepath = draft.original_path
+        if not tab.filepath:
+            tab._template_title = f"{draft.title} (Kurtarıldı)"
+        tab._is_modified = True
+        tab.modified_changed.emit(True)
+        self.recovery.clear_slot(draft.slot_id)
+        self._refresh_tab_title(tab)
+        self._update_status_indicators()
+        return tab
+
+    def prompt_crash_recovery(self) -> None:
+        drafts = self.recovery.list_recoverable()
+        if not drafts:
+            return
+        dlg = CrashRecoveryDialog(drafts, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            recovered = 0
+            for d in dlg.selected_drafts:
+                if self.recover_draft(d) is not None:
+                    recovered += 1
+            # Seçilmeyen eski taslakları temizle
+            chosen_ids = {d.slot_id for d in dlg.selected_drafts}
+            for d in drafts:
+                if d.slot_id not in chosen_ids:
+                    self.recovery.clear_slot(d.slot_id)
+            if recovered:
+                self.status_bar.showMessage(f"Çökme sonrası {recovered} çalışma kurtarıldı.")
+        else:
+            self.recovery.clear_all()
+            self.status_bar.showMessage("Önceki çökme taslakları temizlendi.")
+
     def save_widget(self, w: Optional[QWidget], force_dialog: bool = False) -> bool:
         """Tüm kaydetme yolları (Ctrl+S, Farklı Kaydet, sekme kapatma, çıkış) için tek giriş noktası."""
         if w is None or not hasattr(w, "save_file"):
@@ -886,14 +1249,37 @@ class EfosOfisWindow(QMainWindow):
         if prev_fp and self.vault.is_inside_vault(prev_fp):
             force_dialog = True
             w.filepath = None
+            prev_fp = None
+        # B4: Mevcut bir dosyanın üzerine kaydedilmeden önce zaman damgalı EFOS yedeği al
+        # (Masaüstü kotası: aynı dosya için 10 dk aralık ve en fazla 5 yedek)
+        pre_backup = None
+        if not force_dialog and prev_fp and os.path.isfile(prev_fp):
+            try:
+                pre_backup = self.backups.create_backup(
+                    prev_fp,
+                    min_interval_seconds=DESKTOP_BACKUP_COOLDOWN_SECONDS,
+                    max_per_file=DESKTOP_BACKUP_MAX_PER_FILE,
+                )
+            except Exception:
+                pre_backup = None
         try:
             saved = bool(w.save_file(force_dialog=force_dialog))
         except Exception as exc:
             QMessageBox.critical(self, "Kaydetme Hatası", f"Dosya kaydedilemedi:\n{exc}")
-            return False
+            saved = False
+        if not saved and pre_backup is not None and os.path.isfile(pre_backup.path):
+            try:
+                os.remove(pre_backup.path)
+                self.backups.invalidate(os.path.dirname(pre_backup.path))
+            except OSError:
+                pass
         if saved:
             w._last_saved_at = datetime.now().strftime("%H:%M")
+            slot = getattr(w, "_recovery_slot_id", None)
+            if slot:
+                self.recovery.clear_slot(slot)
             if getattr(w, "filepath", None):
+                self.backups.invalidate(w.filepath)
                 self.store.record_recent(w.filepath)
                 self.home_tab.refresh()
             self._refresh_tab_title(w)
@@ -928,6 +1314,9 @@ class EfosOfisWindow(QMainWindow):
                     return
         if isinstance(w, PdfViewerTab):
             w._reader.close()
+        slot = getattr(w, "_recovery_slot_id", None)
+        if slot:
+            self.recovery.clear_slot(slot)
         self.tabs.removeTab(index)
 
     # ---- Tema ve Yoğunluk (B8-Çekirdek) ----
@@ -1030,8 +1419,11 @@ class EfosOfisWindow(QMainWindow):
                     if not self.save_widget(w, force_dialog=False):
                         event.ignore()
                         return
-        # Kapanmadan önce açık dosya oturumunu kaydet (B2)
+        # Kapanmadan önce açık dosya oturumunu kaydet (B2) ve normal kapanışta kurtarma taslaklarını sil (B4)
+        self._recovery_timer.stop()
+        self._agent_poll_timer.stop()
         self.store.save_session(self.open_filepaths())
+        self.recovery.clear_all()
         for i in range(self.tabs.count() - 1, -1, -1):
             w = self.tabs.widget(i)
             if isinstance(w, PdfViewerTab):
@@ -1061,6 +1453,16 @@ def _screenshot_check(window: "EfosOfisWindow", app: QApplication, args: list) -
                 app.processEvents()
             name = f"{'koyu' if dark else 'acik'}_{i}.png"
             window.grab().save(os.path.join(out_dir, name))
+        # Komut paleti (Ctrl+K) görsel denetimi: açık ve koyu temada satır kırpılması olmamalı
+        if window.tabs.count() > 1:
+            window.tabs.setCurrentIndex(1)
+            app.processEvents()
+        pal = CommandPaletteDialog(window.actions, window.active_scope(), parent=window)
+        pal.show()
+        for _ in range(3):
+            app.processEvents()
+        pal.grab().save(os.path.join(out_dir, f"{'koyu' if dark else 'acik'}_palet.png"))
+        pal.close()
     return 0
 
 
@@ -1069,8 +1471,13 @@ def main() -> int:
     app.setApplicationName("EFOS-Ofis")
     if "--efos-ekran" in sys.argv:
         idx = sys.argv.index("--efos-ekran")
-        window = EfosOfisWindow(restore_session=False)
-        return _screenshot_check(window, app, sys.argv[idx + 1:])
+        with tempfile.TemporaryDirectory(prefix="efos_ekran_") as tmp_state:
+            window = EfosOfisWindow(
+                state_dir=tmp_state,
+                restore_session=False,
+                autosave_interval_ms=0,
+            )
+            return _screenshot_check(window, app, sys.argv[idx + 1:])
 
     window = EfosOfisWindow()
     window.show()

@@ -146,14 +146,14 @@ class CommandPaletteDialog(QDialog):
 
         row_widget = QWidget()
         row_layout = QHBoxLayout(row_widget)
-        row_layout.setContentsMargins(8, 5, 8, 5)
+        row_layout.setContentsMargins(10, 6, 10, 6)
         row_layout.setSpacing(8)
 
+        ico_lbl = QLabel()
+        ico_lbl.setFixedWidth(18)
         if spec.icon_name:
-            ico_lbl = QLabel()
-            ico_lbl.setPixmap(icons.icon(spec.icon_name).pixmap(16, 16))
-            ico_lbl.setFixedWidth(18)
-            row_layout.addWidget(ico_lbl)
+            ico_lbl.setPixmap(icons.pixmap(spec.icon_name, 16))
+        row_layout.addWidget(ico_lbl)
 
         cat_lbl = QLabel(spec.category)
         cat_lbl.setObjectName("mutedLabel")
@@ -161,6 +161,7 @@ class CommandPaletteDialog(QDialog):
         row_layout.addWidget(cat_lbl)
 
         title_lbl = QLabel(spec.title)
+        title_lbl.setObjectName("paletteTitle")
         row_layout.addWidget(title_lbl, 1)
 
         if spec.shortcut:
@@ -168,7 +169,11 @@ class CommandPaletteDialog(QDialog):
             sc_lbl.setObjectName("shortcutBadge")
             row_layout.addWidget(sc_lbl)
 
-        item.setSizeHint(row_widget.sizeHint())
+        row_widget.ensurePolished()
+        min_h = row_widget.fontMetrics().height() + 18
+        hint = row_widget.sizeHint()
+        hint.setHeight(max(hint.height(), min_h, 34))
+        item.setSizeHint(hint)
         self.results_list.addItem(item)
         self.results_list.setItemWidget(item, row_widget)
 

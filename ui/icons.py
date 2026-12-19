@@ -20,6 +20,7 @@ ACCENT_ON = "#ffffff"
 
 _state = {"dark": False}
 _cache: Dict[Tuple[str, str], QIcon] = {}
+_pixmap_cache: Dict[Tuple[str, str, int], QPixmap] = {}
 _registry: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
@@ -27,7 +28,7 @@ def _svg(name: str, color: str) -> bytes:
     inner = ICONS.get(name, "")
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" '
-        f'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{inner}</svg>'
+        f'color="{color}" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{inner}</svg>'
     ).encode("utf-8")
 
 
@@ -42,6 +43,17 @@ def _render(name: str, color: str, px: int) -> QPixmap:
     renderer.render(p, QRectF(0, 0, px, px))
     p.end()
     return QPixmap.fromImage(img)
+
+
+def pixmap(name: str, px: int = 16, color: str = "") -> QPixmap:
+    """Tek bir boyut için önbellekli QPixmap döndürür (komut paleti gibi hızlı listeler için)."""
+    color = color or (DARK_COLOR if _state["dark"] else LIGHT_COLOR)
+    key = (name, color, px)
+    pm = _pixmap_cache.get(key)
+    if pm is None:
+        pm = _render(name, color, px) if name in ICONS else QPixmap()
+        _pixmap_cache[key] = pm
+    return pm
 
 
 def icon(name: str, color: str = "") -> QIcon:
@@ -106,4 +118,4 @@ def tool_button(text: str, icon_name: str, tooltip: str = "", on_click=None, che
     return b
 
 
-__all__ = ["icon", "set_icon", "refresh", "is_dark", "tool_button"]
+__all__ = ["icon", "pixmap", "set_icon", "refresh", "is_dark", "tool_button"]

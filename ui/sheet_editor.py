@@ -1,15 +1,19 @@
-"""MiniOfis Tablo ve Hesaplama Düzenleyici (.xlsx ve .csv)."""
+"""EFOS-Ofis Tablo ve Hesaplama Düzenleyici (.xlsx ve .csv) — B5 geliştirmeleriyle."""
 
 from __future__ import annotations
 
+from decimal import Decimal
 import os
+import re
 from typing import Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QStringListModel, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QColorDialog,
+    QComboBox,
+    QCompleter,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -30,24 +34,125 @@ from PyQt6.QtWidgets import (
 
 from core.formula_engine import (
     FormulaEngine,
+    SUPPORTED_FUNCTIONS,
     format_cell_coord,
     format_display_tr,
     index_to_col_letters,
     literal_value,
     to_number,
 )
+from core.sayi_tr import (
+    DISPLAY_FORMATS,
+    format_cell_display,
+    format_tr_number,
+    parse_tr_decimal,
+)
+from core.text_tr import tr_fold, tr_matches
 from core.xlsx_engine import (
     CellData,
     SheetData,
     load_csv,
     load_xlsx,
+    lossy_parts,
     mark_saved,
     save_csv,
-    lossy_parts,
     save_xlsx,
 )
-from ui.icons import tool_button
+from ui.icons import is_dark, tool_button
 from ui.save_guard import confirm_lossy_overwrite
+
+
+FORMULA_ERROR_HINTS: Dict[str, str] = {
+    "#SAYI/0!": "Sıfıra bölme hatası: Bölen hücre boş veya 0. EĞERHATA(formül; 0) ile koruyabilirsiniz.",
+    "#DEĞER!": "Değer türü hatası: Sayı beklenen yerde metin veya geçersiz argüman kullanılmış.",
+    "#AD?": "Tanınmayan ad/fonksiyon: Fonksiyon adını veya hücre aralığını kontrol edin (örn. TOPLA, DÜŞEYARA).",
+    "#BAŞV!": "Geçersiz hücre başvurusu: Referans sayfa sınırları dışında veya silinmiş bir hücreye bakıyor.",
+    "#YOK": "Değer bulunamadı: DÜŞEYARA / KAÇINCI aranan değeri tabloda bulamadı.",
+    "#SAYI!": "Sayısal hata: Hesaplama geçersiz sayı üretti (örn. negatif sayının karekökü veya geçersiz tarih).",
+    "#DÖNGÜ!": "Döngüsel başvuru: Formül doğrudan veya dolaylı olarak kendi hücresine başvuruyor.",
+    "#HATA!": "Formül söz dizimi hatası: Parantezleri ve ayırıcıları (;) kontrol edin.",
+}
+
+FORMULA_SIGNATURES: Dict[str, str] = {
+    "TOPLA": "TOPLA(sayı1; [sayı2]; …) — Seçili hücre veya aralığın toplamını alır",
+    "ORTALAMA": "ORTALAMA(aralık) — Sayısal hücrelerin aritmetik ortalamasını alır",
+    "MİN": "MİN(aralık) — En küçük sayısal değeri döndürür",
+    "MAK": "MAK(aralık) — En büyük sayısal değeri döndürür",
+    "SAY": "SAY(aralık) — Sayı içeren hücre sayısını döndürür",
+    "BAĞ_DEĞ_DOLU_SAY": "BAĞ_DEĞ_DOLU_SAY(aralık) — Boş olmayan hücreleri sayar",
+    "BOŞLUKSAY": "BOŞLUKSAY(aralık) — Boş hücreleri sayar",
+    "EĞER": "EĞER(koşul; doğruysa; yanlışsa) — Koşula göre değer seçer",
+    "EĞERHATA": "EĞERHATA(değer; hata_durumunda) — Hata olursa yedek değer döndürür",
+    "EĞERYOKSA": "EĞERYOKSA(değer; yoksa_değer) — #YOK hatasında yedek değer döndürür",
+    "DÜŞEYARA": "DÜŞEYARA(aranan; tablo; sütun_no; 0) — İlk sütunda arayıp satırdan değer getirir",
+    "YATAYARA": "YATAYARA(aranan; tablo; satır_no; 0) — İlk satırda arayıp sütundan değer getirir",
+    "İNDİS": "İNDİS(tablo; satır; [sütun]) — Belirtilen konumdaki hücreyi döndürür",
+    "KAÇINCI": "KAÇINCI(aranan; aralık; 0) — Değerin aralıktaki sıra numarasını döndürür",
+    "YUVARLA": "YUVARLA(sayı; basamak) — Yarımı sıfırdan uzağa yuvarlar",
+    "YUKARIYUVARLA": "YUKARIYUVARLA(sayı; basamak) — Sayıyı sıfırdan uzağa yuvarlar",
+    "AŞAĞIYUVARLA": "AŞAĞIYUVARLA(sayı; basamak) — Sayıyı sıfıra doğru yuvarlar",
+    "ETOPLA": "ETOPLA(aralık; ölçüt; [toplam_aralığı]) — Ölçüte uyanları toplar",
+    "EĞERSAY": "EĞERSAY(aralık; ölçüt) — Ölçüte uyan hücreleri sayar",
+    "EĞERORTALAMA": "EĞERORTALAMA(aralık; ölçüt; [ort_aralığı]) — Ölçüte uyanların ortalamasını alır",
+    "TOPLA.ÇARPIM": "TOPLA.ÇARPIM(dizi1; dizi2) — Karşılıklı öğeleri çarpıp toplar",
+    "BİRLEŞTİR": "BİRLEŞTİR(metin1; metin2; …) — Metinleri birleştirir",
+    "UZUNLUK": "UZUNLUK(metin) — Metnin karakter sayısını verir",
+    "SOLDAN": "SOLDAN(metin; sayı) — Soldan belirtilen sayıda karakter alır",
+    "SAĞDAN": "SAĞDAN(metin; sayı) — Sağdan belirtilen sayıda karakter alır",
+    "PARÇAAL": "PARÇAAL(metin; başlangıç; sayı) — Ortadan metin parçası alır",
+    "BÜYÜKHARF": "BÜYÜKHARF(metin) — Türkçe kurallarla büyük harfe çevirir",
+    "KÜÇÜKHARF": "KÜÇÜKHARF(metin) — Türkçe kurallarla küçük harfe çevirir",
+    "KIRP": "KIRP(metin) — Fazla boşlukları temizler",
+    "BUGÜN": "BUGÜN() — Günün tarihini döndürür",
+    "ŞİMDİ": "ŞİMDİ() — Güncel tarih ve saati döndürür",
+    "TARİH": "TARİH(yıl; ay; gün) — Tarih değeri oluşturur",
+    "YIL": "YIL(tarih) — Tarihin yılını döndürür",
+    "AY": "AY(tarih) — Tarihin ayını döndürür",
+    "GÜN": "GÜN(tarih) — Tarihin gününü döndürür",
+    "METNEÇEVİR": "METNEÇEVİR(değer; biçim) — Sayı/tarihi belirtilen biçimde metne çevirir",
+    "SAYIYAÇEVİR": "SAYIYAÇEVİR(metin) — Metni sayıya dönüştürür",
+}
+
+_TOKEN_BEFORE_CURSOR_RE = re.compile(r"([A-Za-zÇĞİÖŞÜçğıöşü_][A-Za-zÇĞİÖŞÜçğıöşü0-9_.]*)$")
+
+
+def formula_suggestions(formula_text: str, cursor_pos: Optional[int] = None) -> Tuple[str, List[str]]:
+    """Formül metnindeki imleç öncesi önek için Türkçe duyarlı fonksiyon önerilerini döndürür."""
+    if not formula_text or not formula_text.startswith("="):
+        return "", []
+    pos = len(formula_text) if cursor_pos is None else max(0, min(cursor_pos, len(formula_text)))
+    left = formula_text[:pos]
+    m = _TOKEN_BEFORE_CURSOR_RE.search(left)
+    if not m:
+        return "", []
+    prefix = m.group(1)
+    # Hücre başvurusu (ör. A1, B12) için fonksiyon önerisi açma
+    if re.fullmatch(r"[A-Za-z]{1,3}\d+", prefix):
+        return "", []
+    pf = tr_fold(prefix)
+    starts = []
+    contains = []
+    for fn in SUPPORTED_FUNCTIONS:
+        fn_f = tr_fold(fn)
+        if fn_f.startswith(pf):
+            starts.append(fn)
+        elif tr_matches(prefix, fn):
+            contains.append(fn)
+    return prefix, (starts + contains)[:12]
+
+
+def _parse_selection_decimal(text: str) -> Optional[Decimal]:
+    """Durum çubuğu Toplam/Ort./Sayım için ortak Türkçe sayı çözücüsü (core/sayi_tr.py)."""
+    t = text.strip()
+    if not t or t.startswith("#"):
+        return None
+    if t.endswith("%"):
+        inner = parse_tr_decimal(t[:-1], extra_currencies=True)
+        return inner / Decimal(100) if inner is not None else None
+    if t.startswith("%"):
+        inner = parse_tr_decimal(t[1:], extra_currencies=True)
+        return inner / Decimal(100) if inner is not None else None
+    return parse_tr_decimal(t, extra_currencies=True)
 
 
 class _SingleSheetView(QTableWidget):
@@ -121,29 +226,30 @@ class _SingleSheetView(QTableWidget):
         self.active_cell_changed.emit(cur_row, cur_col, raw)
 
     def _on_selection_changed(self) -> None:
-        nums: List[float] = []
+        nums: List[Decimal] = []
         count_non_empty = 0
         for item in self.selectedItems():
             txt = item.text().strip()
             if txt:
                 count_non_empty += 1
-                n = to_number(txt)
+                n = _parse_selection_decimal(txt)
                 if n is not None:
                     nums.append(n)
         if nums:
-            total = sum(nums)
-            avg = total / len(nums)
+            total = sum(nums, Decimal(0))
+            avg = total / Decimal(len(nums))
             self.selection_summary.emit(
-                f"Seçili: {count_non_empty} hücre | Toplam: {format_display_tr(total)} | "
-                f"Ortalama: {format_display_tr(avg)} | Sayısal: {len(nums)}"
+                f"Sayım: {count_non_empty}  ·  Sayısal: {len(nums)}  ·  "
+                f"Ortalama: {format_tr_number(avg, grouped=True)}  ·  "
+                f"Toplam: {format_tr_number(total, grouped=True)}"
             )
         elif count_non_empty:
-            self.selection_summary.emit(f"Seçili: {count_non_empty} dolu hücre")
+            self.selection_summary.emit(f"Sayım: {count_non_empty} dolu hücre")
         else:
             self.selection_summary.emit("Hazır")
 
     def recalculate_all(self) -> None:
-        """Tüm hücreleri formül motoruyla yeniden hesaplar ve biçimleri uygular."""
+        """Tüm hücreleri formül motoruyla yeniden hesaplar, görünüm biçimini ve hata ipuçlarını uygular."""
         self._updating = True
         try:
             for (r, c), cd in list(self.cell_store.items()):
@@ -156,18 +262,32 @@ class _SingleSheetView(QTableWidget):
                     # Yazılan değer olduğu gibi görünür (Excel gibi); ' öneki gizlenir
                     value = literal_value(cd.raw)
                     display = cd.raw[1:] if cd.raw.startswith("'") else cd.raw
-                numeric = not isinstance(value, (str, bool)) and value is not None
+
+                is_err = isinstance(display, str) and display in FORMULA_ERROR_HINTS
+                if not is_err and cd.display_format:
+                    display = format_cell_display(cd.raw, value, cd.display_format)
+
+                numeric = (
+                    (not isinstance(value, (str, bool)) and value is not None)
+                    or cd.display_format in ("tl", "number", "percent")
+                )
                 item = self.item(r, c)
                 if item is None:
                     item = QTableWidgetItem()
                     self.setItem(r, c, item)
                 item.setText(display)
-                self._apply_cell_style(item, cd, is_numeric=numeric)
+                item.setToolTip(FORMULA_ERROR_HINTS[display] if is_err else "")
+                self._apply_cell_style(item, cd, is_numeric=numeric, is_error=is_err)
         finally:
             self._updating = False
 
     def _apply_cell_style(
-        self, item: QTableWidgetItem, cd: CellData, is_numeric: bool
+        self,
+        item: QTableWidgetItem,
+        cd: CellData,
+        is_numeric: bool,
+        *,
+        is_error: bool = False,
     ) -> None:
         font = QFont("Calibri", 10)
         font.setBold(cd.bold)
@@ -187,29 +307,51 @@ class _SingleSheetView(QTableWidget):
 
         if cd.bg_color:
             item.setBackground(QBrush(QColor(cd.bg_color)))
-        if cd.fg_color:
+        if is_error:
+            item.setForeground(QBrush(QColor("#E06666" if is_dark() else "#C03232")))
+        elif cd.fg_color:
             item.setForeground(QBrush(QColor(cd.fg_color)))
+        else:
+            item.setForeground(QBrush())
 
     def apply_style_to_selection(self, **kwargs) -> None:
         ranges = self.selectedRanges()
         if not ranges:
-            return
-        for rng in ranges:
-            for r in range(rng.topRow(), rng.bottomRow() + 1):
-                for c in range(rng.leftColumn(), rng.rightColumn() + 1):
-                    cd = self.get_cell_data(r, c)
-                    if kwargs.get("toggle_bold"):
-                        cd.bold = not cd.bold
-                    if kwargs.get("toggle_italic"):
-                        cd.italic = not cd.italic
-                    if "align" in kwargs:
-                        cd.align = kwargs["align"]
-                    if "bg_color" in kwargs:
-                        cd.bg_color = kwargs["bg_color"]
-                    if "fg_color" in kwargs:
-                        cd.fg_color = kwargs["fg_color"]
+            r, c = self.currentRow(), self.currentColumn()
+            if r < 0 or c < 0:
+                return
+            coords = [(r, c)]
+        else:
+            coords = [
+                (r, c)
+                for rng in ranges
+                for r in range(rng.topRow(), rng.bottomRow() + 1)
+                for c in range(rng.leftColumn(), rng.rightColumn() + 1)
+            ]
+        for r, c in coords:
+            cd = self.get_cell_data(r, c)
+            if kwargs.get("toggle_bold"):
+                cd.bold = not cd.bold
+            if kwargs.get("toggle_italic"):
+                cd.italic = not cd.italic
+            if "align" in kwargs:
+                cd.align = kwargs["align"]
+            if "bg_color" in kwargs:
+                cd.bg_color = kwargs["bg_color"]
+            if "fg_color" in kwargs:
+                cd.fg_color = kwargs["fg_color"]
+            if "display_format" in kwargs:
+                cd.display_format = str(kwargs["display_format"] or "")
         self.recalculate_all()
+        self._on_selection_changed()
         self.data_changed.emit()
+
+    def autofit_columns(self) -> None:
+        """Sütun genişliklerini içeriğe göre mantıklı sınırlarda (64–320 px) ayarlar."""
+        self.resizeColumnsToContents()
+        for c in range(self.columnCount()):
+            w = self.columnWidth(c)
+            self.setColumnWidth(c, max(64, min(w + 18, 320)))
 
     def add_row(self) -> None:
         self.insertRow(self.rowCount())
@@ -292,7 +434,6 @@ class _ChartPanel(QWidget):
         width = max(200, self.scroll.viewport().width() - sb - 10)
         height = int(width * 0.62)
         dpr = self.devicePixelRatioF() or 1.0
-        from ui.icons import is_dark
 
         for model in self._models:
             img = render_chart(model, int(width * dpr), int(height * dpr), dark=is_dark(), scale=dpr)
@@ -311,6 +452,7 @@ class SpreadsheetEditorTab(QWidget):
 
     modified_changed = pyqtSignal(bool)
     status_message = pyqtSignal(str)
+    selection_stats_changed = pyqtSignal(str)
 
     def __init__(self, filepath: Optional[str] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -326,6 +468,11 @@ class SpreadsheetEditorTab(QWidget):
 
         layout.addWidget(self._build_toolbar())
         layout.addLayout(self._build_formula_bar())
+
+        self.formula_hint_label = QLabel("")
+        self.formula_hint_label.setObjectName("formulaHint")
+        self.formula_hint_label.setVisible(False)
+        layout.addWidget(self.formula_hint_label)
 
         self.sheet_tabs = QTabWidget()
         self.sheet_tabs.setTabPosition(QTabWidget.TabPosition.South)
@@ -401,8 +548,24 @@ class SpreadsheetEditorTab(QWidget):
         tb.addWidget(tool_button("Dolgu rengi", "paint-bucket", "Hücre dolgu rengi", self._pick_bg_color))
         tb.addWidget(tool_button("Yazı rengi", "baseline", "Hücre yazı rengi", self._pick_fg_color))
         tb.addSeparator()
+
+        # B5: Ham değeri bozmayan sayı biçimi galerisi
+        fmt_lbl = QLabel("Biçim:")
+        fmt_lbl.setObjectName("mutedLabel")
+        tb.addWidget(fmt_lbl)
+        self.format_combo = QComboBox()
+        self.format_combo.setMinimumWidth(145)
+        self.format_combo.setToolTip("Seçili hücrelerin görünüm biçimini değiştirir (ham değer bozulmaz)")
+        for key, label in DISPLAY_FORMATS:
+            self.format_combo.addItem(label, key)
+        self.format_combo.currentIndexChanged.connect(self._on_format_combo_changed)
+        tb.addWidget(self.format_combo)
+
+        tb.addSeparator()
         tb.addWidget(tool_button("Otomatik Toplam", "sigma", "Seçili hücrenin üstündeki sayıları TOPLA ile toplar",
                                  self._auto_sum, show_text=True))
+        tb.addWidget(tool_button("Sığdır", "columns-3", "Sütun genişliklerini içeriğe göre sığdır",
+                                 self.autofit_columns))
         tb.addSeparator()
         tb.addWidget(tool_button("Satır ekle", "between-horizontal-end", "Sona satır ekle",
                                  lambda: self._current_sheet() and self._current_sheet().add_row()))
@@ -438,6 +601,15 @@ class SpreadsheetEditorTab(QWidget):
             "Değer veya formül (örn. =TOPLA(A1:A10), =YUVARLA(B2*1,18;2), =DÜŞEYARA(A2;D:E;2;0)). Metin için başa ' koyun."
         )
         self.formula_input.returnPressed.connect(self._commit_formula_bar)
+        self.formula_input.textEdited.connect(self._on_formula_text_edited)
+
+        # B5: Türkçe duyarlı formül otomatik tamamlama
+        self._completer_model = QStringListModel(self)
+        self.formula_completer = QCompleter(self._completer_model, self)
+        self.formula_completer.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
+        self.formula_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.formula_completer.setWidget(self.formula_input)
+        self.formula_completer.activated.connect(self._insert_formula_completion)
         row.addWidget(self.formula_input, 1)
 
         apply_btn = QPushButton("Uygula")
@@ -446,14 +618,69 @@ class SpreadsheetEditorTab(QWidget):
         row.addWidget(apply_btn)
         return row
 
+    def _on_formula_text_edited(self, text: str) -> None:
+        prefix, matches = formula_suggestions(text, self.formula_input.cursorPosition())
+        if prefix and matches:
+            self._completer_model.setStringList(matches)
+            self.formula_completer.complete()
+            sig = FORMULA_SIGNATURES.get(matches[0])
+            if sig:
+                self._show_formula_hint(sig, is_error=False)
+        else:
+            popup = self.formula_completer.popup()
+            if popup is not None:
+                popup.hide()
+            if text.startswith("="):
+                # Açık parantezdeki fonksiyonun imza ipucunu göster
+                m = re.search(r"([A-Za-zÇĞİÖŞÜçğıöşü_.]+)\([^()]*$", text[: self.formula_input.cursorPosition()])
+                if m:
+                    fn_up = m.group(1).replace("i", "İ").replace("ı", "I").upper()
+                    sig = FORMULA_SIGNATURES.get(fn_up)
+                    if sig:
+                        self._show_formula_hint(sig, is_error=False)
+                        return
+            self._hide_formula_hint()
+
+    def _insert_formula_completion(self, func_name: str) -> None:
+        text = self.formula_input.text()
+        pos = self.formula_input.cursorPosition()
+        left = text[:pos]
+        right = text[pos:]
+        m = _TOKEN_BEFORE_CURSOR_RE.search(left)
+        if not m:
+            return
+        start = m.start(1)
+        inserted = f"{func_name}("
+        new_text = left[:start] + inserted + right
+        self.formula_input.setText(new_text)
+        self.formula_input.setCursorPosition(start + len(inserted))
+        sig = FORMULA_SIGNATURES.get(func_name)
+        if sig:
+            self._show_formula_hint(sig, is_error=False)
+
+    def _show_formula_hint(self, text: str, *, is_error: bool = False) -> None:
+        self.formula_hint_label.setText(text)
+        self.formula_hint_label.setObjectName("formulaErrorHint" if is_error else "formulaHint")
+        self.formula_hint_label.style().unpolish(self.formula_hint_label)
+        self.formula_hint_label.style().polish(self.formula_hint_label)
+        self.formula_hint_label.setVisible(True)
+
+    def _hide_formula_hint(self) -> None:
+        self.formula_hint_label.setText("")
+        self.formula_hint_label.setVisible(False)
+
     def _add_sheet_widget(self, sheet: SheetData) -> _SingleSheetView:
         view = _SingleSheetView(sheet, self)
         view.data_changed.connect(self._mark_modified)
         view.data_changed.connect(lambda: self._chart_timer.start(300))
-        view.selection_summary.connect(self.summary_label.setText)
+        view.selection_summary.connect(self._on_selection_summary)
         view.active_cell_changed.connect(self._on_active_cell)
         self.sheet_tabs.addTab(view, sheet.name)
         return view
+
+    def _on_selection_summary(self, text: str) -> None:
+        self.summary_label.setText(text)
+        self.selection_stats_changed.emit(text)
 
     def _load_chart_parts(self, filepath: str) -> None:
         import zipfile
@@ -514,15 +741,56 @@ class SpreadsheetEditorTab(QWidget):
     def _on_active_cell(self, row: int, col: int, raw: str) -> None:
         self.coord_label.setText(format_cell_coord(row, col))
         self.formula_input.setText(raw)
+        sheet = self._current_sheet()
+        if sheet is not None:
+            cd = sheet.cell_store.get((row, col))
+            fmt = cd.display_format if cd else ""
+            idx = self.format_combo.findData(fmt)
+            self.format_combo.blockSignals(True)
+            self.format_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.format_combo.blockSignals(False)
+
+            item = sheet.item(row, col)
+            disp = item.text() if item else ""
+            if disp in FORMULA_ERROR_HINTS:
+                self._show_formula_hint(f"{disp} — {FORMULA_ERROR_HINTS[disp]}", is_error=True)
+            else:
+                self._hide_formula_hint()
+
+    def _on_format_combo_changed(self, idx: int) -> None:
+        key = self.format_combo.itemData(idx)
+        self.apply_display_format(str(key or ""))
+
+    def apply_display_format(self, fmt_key: str) -> None:
+        """Seçili hücrelere ham değeri bozmayan görünüm biçimi uygular (B5)."""
+        sheet = self._current_sheet()
+        if not sheet:
+            return
+        sheet.apply_style_to_selection(display_format=fmt_key)
+        idx = self.format_combo.findData(fmt_key)
+        if idx >= 0:
+            self.format_combo.blockSignals(True)
+            self.format_combo.setCurrentIndex(idx)
+            self.format_combo.blockSignals(False)
+
+    def autofit_columns(self) -> None:
+        sheet = self._current_sheet()
+        if sheet:
+            sheet.autofit_columns()
+            self.status_message.emit("Sütun genişlikleri içeriğe sığdırıldı.")
 
     def _commit_formula_bar(self) -> None:
         sheet = self._current_sheet()
         if not sheet:
             return
+        popup = self.formula_completer.popup()
+        if popup is not None and popup.isVisible():
+            popup.hide()
         r, c = sheet.currentRow(), sheet.currentColumn()
         if r < 0 or c < 0:
             r, c = 0, 0
         sheet.set_raw_value(r, c, self.formula_input.text())
+        self._on_active_cell(r, c, self.formula_input.text())
 
     def _style_sel(self, **kwargs) -> None:
         sheet = self._current_sheet()
@@ -577,6 +845,15 @@ class SpreadsheetEditorTab(QWidget):
             self._is_modified = True
             self.modified_changed.emit(True)
 
+    def collect_sheets(self) -> List[SheetData]:
+        """Açık çalışma kitabındaki tüm sayfaların güncel anlık verisini döndürür."""
+        all_sheets: List[SheetData] = []
+        for idx in range(self.sheet_tabs.count()):
+            w = self.sheet_tabs.widget(idx)
+            if isinstance(w, _SingleSheetView):
+                all_sheets.append(w.to_sheet_data())
+        return all_sheets
+
     def load_file(self, filepath: str) -> None:
         self.sheet_tabs.clear()
         ext = os.path.splitext(filepath)[1].lower()
@@ -609,11 +886,7 @@ class SpreadsheetEditorTab(QWidget):
             if not target.lower().endswith((".xlsx", ".xlsm", ".csv")):
                 target += ".xlsx"
 
-        all_sheets: List[SheetData] = []
-        for idx in range(self.sheet_tabs.count()):
-            w = self.sheet_tabs.widget(idx)
-            if isinstance(w, _SingleSheetView):
-                all_sheets.append(w.to_sheet_data())
+        all_sheets = self.collect_sheets()
 
         try:
             if target.lower().endswith(".csv"):

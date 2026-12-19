@@ -21,6 +21,8 @@ import re
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
+from core.sayi_tr import parse_tr_decimal
+
 
 CELL_REF_RE = re.compile(r"^\$?([A-Za-z]{1,3})\$?(\d+)$")
 COL_ONLY_RE = re.compile(r"^\$?([A-Za-z]{1,3})$")
@@ -72,16 +74,13 @@ def format_cell_coord(row: int, col: int) -> str:
 # Sayı / tarih / metin dönüşümleri
 # ---------------------------------------------------------------------------
 
-_TR_THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+(?:,\d+)?$")
-_EN_THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
-_PLAIN_NUM_RE = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?$")
+_SCI_NUM_RE = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)[eE][+-]?\d+$")
 _DATE_RE = re.compile(
     r"^(\d{1,2})[./](\d{1,2})[./](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$"
 )
 _ISO_DATE_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$"
 )
-_CURRENCY_RE = re.compile(r"(?:₺|\$|€|£|\bTL\b|\bTRY\b|\bUSD\b|\bEUR\b)", re.IGNORECASE)
 
 
 def tr_lower(text: str) -> str:
@@ -195,21 +194,18 @@ def to_number(val: Any) -> Optional[float]:
         percent, text = True, text[:-1].strip()
     elif text.startswith("%"):
         percent, text = True, text[1:].strip()
-    text = _CURRENCY_RE.sub("", text).replace(" ", "").replace(" ", "")
     if not text:
         return None
 
-    if _TR_THOUSANDS_RE.match(text):
-        candidate = text.replace(".", "").replace(",", ".")
-    elif _EN_THOUSANDS_RE.match(text) and "." in text:
-        candidate = text.replace(",", "")
-    elif _PLAIN_NUM_RE.match(text):
-        candidate = text.replace(",", ".")
+    dec = parse_tr_decimal(text, extra_currencies=True)
+    if dec is not None:
+        num = float(dec)
+    elif _SCI_NUM_RE.match(text.replace(" ", "")):
+        try:
+            num = float(text.replace(" ", "").replace(",", "."))
+        except ValueError:
+            return None
     else:
-        return None
-    try:
-        num = float(candidate)
-    except ValueError:
         return None
     if math.isnan(num) or math.isinf(num):
         return None

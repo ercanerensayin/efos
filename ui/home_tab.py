@@ -336,10 +336,10 @@ class HomeTab(QWidget):
 
         pin_btn = QPushButton("")
         pin_btn.setObjectName("ghostBtn")
-        pin_btn.setToolTip("Sabitlemeyi kaldır" if entry.pinned else "Üste sabitle")
+        pin_btn.setToolTip("Sabitlemeyi kaldır" if entry.pinned else "Sabitle")
         icons.set_icon(
             pin_btn,
-            "pin" if entry.pinned else "pin-off",
+            "pin-filled" if entry.pinned else "pin",
             size=15,
             color=doc_accent("doc", self._dark) if entry.pinned else "",
         )

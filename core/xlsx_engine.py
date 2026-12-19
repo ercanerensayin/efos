@@ -49,6 +49,8 @@ class CellData:
     # Dosyadan yüklenirken alınan durum (değişiklik tespiti için)
     orig_raw: Optional[str] = None
     orig_style: Optional[Tuple[Any, ...]] = None
+    # Görünüm biçimi (B5: ham değeri bozmadan TL/Sayı/Yüzde/Tarih/IBAN/TCKN maskesi)
+    display_format: str = ""
 
     def style_key(self) -> Tuple[Any, ...]:
         return (self.bold, self.italic, self.align, self.bg_color, self.fg_color)
