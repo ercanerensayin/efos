@@ -92,25 +92,28 @@ class BackupManager:
         if d:
             self._dir_cache.pop(self._dir_key(d), None)
 
-    def _scan_dir_cached(self, parent_dir: str) -> Dict[str, List[BackupEntry]]:
+    def _scan_dir_cached(
+        self, parent_dir: str, *, force: bool = False
+    ) -> Tuple[Dict[str, List[BackupEntry]], int]:
         if not parent_dir or not os.path.isdir(parent_dir):
-            return {}
+            return {}, 0
         key = self._dir_key(parent_dir)
         try:
             st_dir = os.stat(parent_dir)
         except OSError:
-            return {}
+            return {}, 0
         mtime_ns = st_dir.st_mtime_ns
-        cached = self._dir_cache.get(key)
-        if cached is not None and cached[0] == mtime_ns:
-            return cached[1]
+        if not force:
+            cached = self._dir_cache.get(key)
+            if cached is not None and cached[0] == mtime_ns:
+                return cached[1], mtime_ns
 
         self.scan_count += 1
         grouped: Dict[str, List[BackupEntry]] = {}
         try:
             names = os.listdir(parent_dir)
         except OSError:
-            return {}
+            return {}, mtime_ns
 
         for fn in names:
             target_base = backup_target_basename(fn)
@@ -136,7 +139,7 @@ class BackupManager:
             entries.sort(key=lambda e: (e.created_ts, e.path), reverse=True)
 
         self._dir_cache[key] = (mtime_ns, grouped)
-        return grouped
+        return grouped, mtime_ns
 
     def list_backups(self, filepath: Optional[str]) -> List[BackupEntry]:
         if not filepath:
@@ -144,8 +147,15 @@ class BackupManager:
         abs_fp = os.path.abspath(filepath)
         parent = os.path.dirname(abs_fp)
         base = os.path.normcase(os.path.basename(abs_fp))
-        grouped = self._scan_dir_cached(parent)
-        return list(grouped.get(base, ()))
+        grouped, mtime_ns = self._scan_dir_cached(parent)
+        found = grouped.get(base)
+        # Windows NTFS dizin mtime'ı ~15.6 ms'lik kaba adımlarla güncellenir:
+        # dizin son 100 ms içinde değiştiyse ve henüz yedek görünmüyorsa aynı tick'te
+        # dışarıdan eklenen yedeği kaçırmamak için bir kez taze tara (racy-clean kuralı).
+        if not found and mtime_ns and abs(time.time_ns() - mtime_ns) < 100_000_000:
+            grouped, _ = self._scan_dir_cached(parent, force=True)
+            found = grouped.get(base)
+        return list(found or ())
 
     def has_backup_for(self, filepath: Optional[str]) -> bool:
         return bool(self.list_backups(filepath))

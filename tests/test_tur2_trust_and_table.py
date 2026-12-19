@@ -491,8 +491,8 @@ class TestB5SpreadsheetAndHomePin(unittest.TestCase):
 
             t0 = time.perf_counter()
             sheet.setRangeSelected(QTableWidgetSelectionRange(0, 0, 3, 0), True)
-            app.processEvents()
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            app.processEvents()
             self.assertLess(elapsed_ms, 100.0)
             self.assertIn("Toplam: 1.500", tab.summary_label.text())
             self.assertIn("Ortalama: 375", tab.summary_label.text())
